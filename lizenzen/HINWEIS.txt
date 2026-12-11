@@ -3,3 +3,5 @@ Verwendete Open-Source-Komponenten (lokal mitgeliefert, keine Online-Abrufe):
 - tesseract.js-core 7.0.0 (Apache-2.0) – lib/core/*
 - Tesseract-Sprachdaten deu/eng, 4.0.0_best_int (Apache-2.0, tesseract-ocr/tessdata) über @tesseract.js-data – lib/lang/*
 Lizenztexte: siehe Dateien in diesem Ordner.
+- PaddleOCR PP-OCRv5 mobile (Erkennung + Texterkennung, mehrsprachig), Apache-2.0 – lib/models/* (Quelle: npm-Paket pdfmarkdown-ppocrv5-models, unverändert)
+- ONNX Runtime Web 1.31.1 (MIT, Microsoft) – lib/ort/*

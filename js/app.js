@@ -259,8 +259,34 @@
   });
 
   /* ---------------- OCR ---------------- */
-  let workerP = null; let progressCb = null;
-  function getWorker() {
+  const APP_VERSION = '2.0.0';
+  let workerP = null; let progressCb = null; let paddleP = null;
+  function loadScript(src) {
+    return new Promise((resolve, reject) => {
+      const el = document.createElement('script'); el.src = src; el.onload = resolve;
+      el.onerror = () => reject(new Error('Skript nicht ladbar: ' + src)); document.head.appendChild(el);
+    });
+  }
+  /** KI-Texterkennung PaddleOCR PP-OCRv5 (ONNX Runtime, vollständig lokal). */
+  function getPaddle() {
+    if (paddleP) return paddleP;
+    paddleP = (async () => {
+      if (!window.ort || !window.PPOCR) throw new Error('OCR-Bibliothek fehlt');
+      ort.env.wasm.wasmPaths = abs('lib/ort') + '/';
+      ort.env.wasm.numThreads = 1;
+      ort.env.wasm.proxy = false;
+      const dict = await (await fetch('lib/models/dict.txt')).text();
+      const eng = PPOCR.create(ort, abs('lib/models/det.ort'), abs('lib/models/rec.onnx'), dict, { maxSide: 1280 });
+      await eng.init({ executionProviders: ['wasm'], graphOptimizationLevel: 'all' });
+      return eng;
+    })().catch((e) => { paddleP = null; throw e; });
+    return paddleP;
+  }
+  async function getWorker() {
+    if (!window.Tesseract) await loadScript('lib/tesseract.min.js');
+    return getTesseract();
+  }
+  function getTesseract() {
     if (workerP) return workerP;
     workerP = Tesseract.createWorker(['deu', 'eng'], 1, {
       workerPath: abs('lib/worker.min.js'),
@@ -300,6 +326,23 @@
 
   async function ocrCanvas(canvas, label, base, span) {
     const setP = (p, t) => { $('.fill', $('#ocrProgress')).style.width = Math.round((base + p * span) * 100) + '%'; $('.ptext', $('#ocrProgress')).textContent = t; };
+    try {
+      setP(0.02, label + ': KI-Texterkennung wird geladen …');
+      const eng = await getPaddle();
+      setP(0.1, label + ': Text wird gesucht …');
+      const src = scaleCanvas(canvas, 2600);
+      const ctx = src.getContext('2d', { willReadFrequently: true });
+      const id = ctx.getImageData(0, 0, src.width, src.height);
+      const lines = await eng.recognize({ data: id.data, width: src.width, height: src.height },
+        (p) => setP(0.1 + 0.9 * p, label + ': Text wird gelesen … ' + Math.round(p * 100) + ' %'));
+      return { lines, text: lines.map((l) => l.text).join('\n'), engine: 'PaddleOCR' };
+    } catch (e) {
+      console.warn('PaddleOCR nicht verfügbar, nutze Tesseract:', e);
+      toast('KI-Erkennung nicht verfügbar (' + e.message + '). Es wird die Reserve-Erkennung verwendet.', 5000);
+    }
+    return ocrTesseract(canvas, label, base, span, setP);
+  }
+  async function ocrTesseract(canvas, label, base, span, setP) {
     progressCb = (m) => {
       if (m.status === 'recognizing text') setP(m.progress, label + ': Text wird erkannt … ' + Math.round(m.progress * 100) + ' %');
       else setP(0, 'OCR wird geladen (' + m.status + ') …');
@@ -369,7 +412,7 @@
   }
   window.addEventListener('hashchange', () => { const t = takeHashText(); if (t && DB.unlocked) { resetScan(); show('scan'); $('#pasteBox').open = true; $('#pasteText').value = t; updateOcrBtn(); } });
 
-  $('#btnScan').addEventListener('click', () => { resetScan(); show('scan'); getWorker().catch(() => {}); });
+  $('#btnScan').addEventListener('click', () => { resetScan(); show('scan'); getPaddle().catch(() => {}); });
   $('#btnNew').addEventListener('click', () => {
     const c = F.emptyContact(); c.id = DB.uid(); c.event = lastEvent();
     startEdit(c, { isNew: true, pending: [], ocrLines: null });
@@ -706,6 +749,7 @@
     if (act === 'export-all') openExport(null);
     if (act === 'privacy') show('privacy');
     if (act === 'lock') lockNow();
+    if (act === 'update') checkUpdate(true);
     if (act === 'changepw') {
       const v = await askPassword({
         title: 'Passwort ändern', text: 'Mindestens 8 Zeichen. Gut merken: Ohne Passwort sind die Daten nicht wiederherstellbar.',
@@ -734,6 +778,76 @@
   }
 
   window.addEventListener('beforeunload', (e) => { if (state.edit && state.edit.dirty) { e.preventDefault(); e.returnValue = ''; } });
+
+  /* ---------------- Live-Kamera mit Rahmen ---------------- */
+  let camStream = null; let camSide = 'front'; let camPortrait = false;
+  const CARD_AR = 85 / 55;
+  function layoutFrame() {
+    const v = $('#camView'); const W = v.clientWidth; const H = v.clientHeight - 120;
+    const ar = camPortrait ? 1 / CARD_AR : CARD_AR;
+    let fw = W * 0.86; let fh = fw / ar;
+    if (fh > H * 0.86) { fh = H * 0.86; fw = fh * ar; }
+    const f = $('#camFrame'); f.style.width = fw + 'px'; f.style.height = fh + 'px';
+  }
+  async function openCamera(side) {
+    camSide = side;
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { sideEl(side).querySelector('.file-cam').click(); return; }
+    try {
+      camStream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 3840 }, height: { ideal: 2160 } } });
+    } catch (e) {
+      toast('Kamera nicht verfügbar (' + e.name + '). Bitte „Foto-App verwenden“ nutzen.', 5000);
+      return;
+    }
+    const v = $('#camVideo'); v.srcObject = camStream; $('#camView').classList.remove('hidden');
+    try { await v.play(); } catch (e) { /* ok */ }
+    layoutFrame();
+  }
+  function closeCamera() {
+    if (camStream) camStream.getTracks().forEach((t) => t.stop());
+    camStream = null; $('#camVideo').srcObject = null; $('#camView').classList.add('hidden');
+  }
+  $$('.live-cam').forEach((b) => b.addEventListener('click', () => openCamera(b.closest('.side').dataset.side)));
+  $('#camCancel').addEventListener('click', closeCamera);
+  $('#camRotate').addEventListener('click', () => { camPortrait = !camPortrait; layoutFrame(); });
+  window.addEventListener('resize', () => { if (camStream) layoutFrame(); });
+  $('#camShot').addEventListener('click', () => {
+    const v = $('#camVideo'); const vw = v.videoWidth; const vh = v.videoHeight; if (!vw) return;
+    // Rahmen (Bildschirm) in Video-Koordinaten umrechnen (object-fit: cover)
+    const vr = v.getBoundingClientRect(); const fr = $('#camFrame').getBoundingClientRect();
+    const scale = Math.max(vr.width / vw, vr.height / vh);
+    const offX = (vr.width - vw * scale) / 2; const offY = (vr.height - vh * scale) / 2;
+    const pad = 0.04;
+    let x = (fr.left - vr.left - offX) / scale; let y = (fr.top - vr.top - offY) / scale;
+    let w = fr.width / scale; let h = fr.height / scale;
+    x -= w * pad; y -= h * pad; w *= 1 + 2 * pad; h *= 1 + 2 * pad;
+    x = Math.max(0, x); y = Math.max(0, y); w = Math.min(vw - x, w); h = Math.min(vh - y, h);
+    const full = document.createElement('canvas'); full.width = vw; full.height = vh; full.getContext('2d').drawImage(v, 0, 0);
+    const crop = document.createElement('canvas'); crop.width = Math.round(w); crop.height = Math.round(h);
+    crop.getContext('2d').drawImage(full, x, y, w, h, 0, 0, crop.width, crop.height);
+    closeCamera();
+    const card = autoCrop(crop) || crop;
+    state.sides[camSide] = { src: full, cur: camPortrait ? rotateCanvas(card, -1) : card, crop: null, cropping: false };
+    renderSide(camSide); updateOcrBtn();
+  });
+
+  /* ---------------- Updates ---------------- */
+  $('#versionInfo').textContent = 'Version ' + APP_VERSION;
+  function showUpdateBar() { $('#updateBar').classList.remove('hidden'); }
+  $('#btnReload').addEventListener('click', () => location.reload());
+  async function checkUpdate(manual) {
+    if (!('serviceWorker' in navigator)) return;
+    try {
+      const reg = await navigator.serviceWorker.getRegistration(); if (!reg) return;
+      await reg.update();
+      if (reg.installing || reg.waiting) { if (manual) toast('Update wird geladen …'); }
+      else if (manual) toast('Die App ist aktuell (Version ' + APP_VERSION + ').');
+    } catch (e) { if (manual) toast('Update-Prüfung nicht möglich (offline?).'); }
+  }
+  if ('serviceWorker' in navigator) {
+    let hadController = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (hadController) showUpdateBar(); hadController = true; });
+    setTimeout(() => checkUpdate(false), 4000);
+  }
 
   /* ---------------- Start ---------------- */
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {

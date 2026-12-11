@@ -18,6 +18,9 @@
     'redakteur', 'editor', 'journalist', 'makler', 'agent', 'vertreter', 'repräsentant', 'representative', 'trainer', 'coach'
   ];
 
+  function deacc(x) { return x.normalize('NFD').replace(/[\u0300-\u036f]/g, ''); }
+  const TITLE_WORDS_N = TITLE_WORDS.map((w) => deacc(w));
+
   const ACADEMIC = /^((?:Prof\.|Professor|Dr\.(?:\s?-?\s?Ing\.)?|Dr\.\s?med\.(?:\s?dent\.)?|Dr\.\s?rer\.\s?\w+\.|Dipl\.\s?-?\s?[A-Za-zäöü]+\.|Mag\.|Ing\.|MBA|M\.\s?Sc\.|B\.\s?Sc\.|M\.\s?A\.|B\.\s?A\.|LL\.\s?M\.|Herr|Frau|Mr\.?|Mrs\.?|Ms\.?)\s*)+/i;
 
   const PARTICLES = ['von', 'van', 'de', 'der', 'den', 'zu', 'zum', 'zur', 'di', 'da', 'la', 'le', 'del', 'dos', 'du', 'ten', 'ter', 'vom'];
@@ -55,6 +58,7 @@
 
   function cleanLine(s) {
     return (s || '')
+      .replace(/([a-zäöü])stra(?:B|l|13|ss)e\b/g, '$1straße').replace(/\bStra(?:B|l|13)e\b/g, 'Straße')
       .replace(/[​­]/g, '')
       .replace(/[“”„"]/g, '')
       .replace(/^[\s|•·©®™*_=~>«»‹›\-–—:;,.]+/, '')
@@ -252,12 +256,12 @@
     // 6) Position / Funktion
     lines.forEach((l) => {
       if (l.used) return;
-      const low = ' ' + l.text.toLowerCase() + ' ';
+      const low = ' ' + deacc(l.text.toLowerCase()) + ' ';
       if (/^(abteilung|bereich|department|dept\.?|team)\b/i.test(l.text)) {
         if (!f.department) { f.department = l.text.replace(/^(abteilung|bereich|department|dept\.?)\s*[:.]?\s*/i, ''); l.used = true; l.field = 'department'; }
         return;
       }
-      if (TITLE_WORDS.some((w) => low.includes(w)) && !/\d{3,}/.test(l.text) && l.text.split(' ').length <= 9 && l.conf >= 45) l._titleCand = true;
+      if (TITLE_WORDS_N.some((w) => low.includes(w)) && !/\d{3,}/.test(l.text) && l.text.split(' ').length <= 9 && l.conf >= 45) l._titleCand = true;
     });
     {
       const cands = lines.filter((l) => l._titleCand && !l.used);
@@ -284,7 +288,10 @@
       if (/[\d@\/]/.test(core)) return;
       const okWords = words.every((w) => /^[A-ZÄÖÜÉ][a-zäöüßéèáàçñ'\-]*\.?$/.test(w) || /^[A-ZÄÖÜ][A-ZÄÖÜ'\-]+$/.test(w) || PARTICLES.includes(w.toLowerCase()) || /^[A-Z]\.$/.test(w));
       if (!okWords) return;
+      const lowc = ' ' + deacc(core.toLowerCase()) + ' ';
+      if (TITLE_WORDS_N.some((w) => lowc.includes(w)) || LEGAL_FORMS.test(core)) return;
       let score = 1;
+      if (words.length >= 3 && core === core.toUpperCase()) score -= 2;
       if (acad) score += 3;
       const nw = words.map(normLoose); const nw2 = words.map(norm);
       const hits = nw.filter((w, k) => w.length > 1 && (localParts.includes(w) || localParts.includes(nw2[k]) || localJoined.includes(w) || localJoined.includes(nw2[k]))).length;

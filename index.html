@@ -68,12 +68,13 @@
 
     <!-- Scan -->
     <section id="viewScan" class="view hidden">
-      <p class="muted">Karte möglichst formatfüllend und gerade fotografieren, auf dunklem Untergrund und ohne Spiegelungen.</p>
+      <p class="muted">Am besten „Kamera mit Rahmen“ verwenden: Karte formatfüllend in den Rahmen legen, auf dunklem Untergrund, ohne Spiegelungen.</p>
       <div class="sides">
         <div class="side" data-side="front">
           <h3>Vorderseite</h3>
           <div class="side-empty">
-            <label class="btn primary">📷 Foto aufnehmen<input type="file" accept="image/*" capture="environment" class="file-cam" hidden></label>
+            <button type="button" class="btn primary live-cam">📷 Kamera mit Rahmen</button>
+            <label class="btn">Foto-App verwenden<input type="file" accept="image/*" capture="environment" class="file-cam" hidden></label>
             <label class="btn">🖼 Aus Fotos/Dateien<input type="file" accept="image/*" class="file-pick" hidden></label>
           </div>
           <div class="side-edit hidden">
@@ -92,7 +93,8 @@
         <div class="side" data-side="back">
           <h3>Rückseite <span class="muted">(optional)</span></h3>
           <div class="side-empty">
-            <label class="btn">📷 Foto aufnehmen<input type="file" accept="image/*" capture="environment" class="file-cam" hidden></label>
+            <button type="button" class="btn live-cam">📷 Kamera mit Rahmen</button>
+            <label class="btn">Foto-App verwenden<input type="file" accept="image/*" capture="environment" class="file-cam" hidden></label>
             <label class="btn">🖼 Aus Fotos/Dateien<input type="file" accept="image/*" class="file-pick" hidden></label>
           </div>
           <div class="side-edit hidden">
@@ -196,7 +198,7 @@
         <h2>Datenschutz</h2>
         <p><strong>Alle Daten bleiben auf diesem Gerät.</strong> Fotos, erkannter Text, Kontakte und Anhänge werden ausschließlich lokal im Speicher dieser App (IndexedDB des Browsers) abgelegt.</p>
         <ul>
-          <li>Die Texterkennung (Tesseract OCR) läuft direkt auf dem iPad. Programmcode und Sprachdaten sind Teil der App, es wird nichts aus dem Internet nachgeladen.</li>
+          <li>Die Texterkennung (KI-Modell PaddleOCR PP-OCRv5, Reserve: Tesseract) läuft direkt auf dem iPad. Programmcode und Sprachdaten sind Teil der App, es wird nichts aus dem Internet nachgeladen.</li>
           <li>Es gibt keinen Server, keine Cloud, kein Benutzerkonto, kein Tracking, keine Analyse und keine Cookies. Eine Content-Security-Policy blockiert technisch alle Verbindungen zu fremden Adressen.</li>
           <li>Daten verlassen das Gerät nur, wenn Sie selbst exportieren oder teilen (vCard, CSV, ZIP, Sicherung).</li>
           <li><strong>Verschlüsselung:</strong> Kontakte, Fotos und Anhänge werden mit AES-256-GCM verschlüsselt gespeichert. Der Schlüssel wird aus Ihrem App-Passwort abgeleitet (PBKDF2-SHA-256, 600.000 Runden) und nie gespeichert. Ohne Passwort sind die Daten auch in Geräte- oder iCloud-Backups nicht lesbar.</li>
@@ -213,7 +215,7 @@
           <li>Verarbeitung im Verzeichnis von Verarbeitungstätigkeiten aufnehmen; Löschfristen festlegen und Kontakte, die nicht mehr benötigt werden, löschen.</li>
           <li>Exportierte Dateien (CSV/vCard/ZIP) enthalten personenbezogene Daten: nur verschlüsselt übertragen bzw. ablegen.</li>
         </ul>
-        <p class="muted small">Dies ist keine Rechtsberatung. Verwendete Open-Source-Komponenten: Tesseract.js / Tesseract-OCR (Apache-2.0), Lizenztexte im Ordner „lizenzen“.</p>
+        <p class="muted small">Dies ist keine Rechtsberatung. Verwendete Open-Source-Komponenten: PaddleOCR PP-OCRv5 (Apache-2.0), ONNX Runtime Web (MIT), Tesseract.js / Tesseract-OCR (Apache-2.0, Reserve), Lizenztexte im Ordner „lizenzen“.</p>
         <p id="storageInfo" class="muted small"></p>
       </div>
     </section>
@@ -232,6 +234,8 @@
       <button class="btn block" data-act="changepw">Passwort ändern …</button>
       <h3>Sonstiges</h3>
       <button class="btn block" data-act="privacy">Datenschutz &amp; Info</button>
+      <button class="btn block" data-act="update">Nach Updates suchen</button>
+      <p class="muted small" id="versionInfo"></p>
       <button class="btn block danger" data-act="wipe">Alles löschen …</button>
       <button class="btn block" data-act="close">Schließen</button>
     </div>
@@ -276,10 +280,24 @@
   <div id="toast" class="toast hidden" role="status"></div>
   <div id="busy" class="busy hidden"><div class="spinner"></div><p id="busyText">Bitte warten …</p></div>
 
+  <!-- Live-Kamera mit Kartenrahmen -->
+  <div id="camView" class="cam hidden">
+    <video id="camVideo" playsinline muted autoplay></video>
+    <div class="cam-frame" id="camFrame"><span>Karte in den Rahmen legen</span></div>
+    <div class="cam-bar">
+      <button type="button" class="btn" id="camCancel">Abbrechen</button>
+      <button type="button" class="cam-shutter" id="camShot" aria-label="Aufnehmen"></button>
+      <button type="button" class="btn" id="camRotate" title="Rahmen hoch/quer">⟲ Hoch/Quer</button>
+    </div>
+  </div>
+
+  <div id="updateBar" class="update-bar hidden">Neue Version installiert. <button class="btn small" id="btnReload">Jetzt neu laden</button></div>
+
   <!-- Bildansicht -->
   <div id="viewer" class="viewer hidden"><img id="viewerImg" alt="Ansicht"><button class="btn" id="viewerClose">Schließen</button></div>
 
-  <script src="lib/tesseract.min.js"></script>
+  <script src="lib/ort/ort.wasm.min.js"></script>
+  <script src="js/ppocr.js"></script>
   <script src="js/parser.js"></script>
   <script src="js/db.js"></script>
   <script src="js/formats.js"></script>

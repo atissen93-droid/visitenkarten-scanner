@@ -1,6 +1,6 @@
 # Visitenkarten-Scanner (offline, DSGVO-freundlich)
 
-Web-App für iPad/iPhone (und jeden modernen Browser): Visitenkarten fotografieren, Text **auf dem Gerät** per OCR erkennen (Deutsch + Englisch), Felder automatisch zuordnen und korrigieren, lokal speichern, Anhänge verwalten und als **vCard, CSV, ZIP oder Sicherung** exportieren bzw. **vCard/CSV importieren**.
+Web-App für iPad/iPhone (und jeden modernen Browser): Visitenkarten fotografieren, Text **auf dem Gerät** mit einem KI-Modell (PaddleOCR PP-OCRv5, Reserve: Tesseract) erkennen, Felder automatisch zuordnen und korrigieren, lokal speichern, Anhänge verwalten und als **vCard, CSV, ZIP oder Sicherung** exportieren bzw. **vCard/CSV importieren**.
 
 ## Datenschutz
 - Kein Server, keine Cloud, kein Tracking. OCR-Engine und Sprachdaten liegen in `lib/` und werden nicht nachgeladen.
@@ -13,7 +13,7 @@ Web-App für iPad/iPhone (und jeden modernen Browser): Visitenkarten fotografier
 ## Installation auf dem iPad
 1. In **Safari** die App-Adresse öffnen (z. B. `https://<benutzer>.github.io/visitenkarten-scanner/`).
 2. **Teilen** (Quadrat mit Pfeil) → **Zum Home-Bildschirm** → Hinzufügen.
-3. App vom Home-Bildschirm starten, **App-Passwort festlegen** und einmal kurz warten (ca. 20 MB werden für den Offline-Betrieb gespeichert).
+3. App vom Home-Bildschirm starten, **App-Passwort festlegen** und einmal kurz warten (ca. 40 MB werden für den Offline-Betrieb gespeichert).
 4. Ab jetzt funktioniert alles offline. Beim ersten Foto Kamera-Zugriff erlauben.
 
 ## Bedienung
