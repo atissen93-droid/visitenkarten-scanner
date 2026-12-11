@@ -75,6 +75,15 @@
       .replace(/(@[A-Za-z0-9\-]+\.[A-Za-z0-9\-]+)\s*\.\s*([A-Za-z]{2,})/g, '$1.$2');
   }
 
+  /** Entfernt als Zeichen erkannte Symbole (Telefon-, Mail-, Web-Icons) am Zeilenanfang. */
+  function stripIcon(t) {
+    // "0 0162 …", "O +49 …", "@ 0241 …", "& 0171 …"
+    let r = t.replace(/^(?:[0OoQDG@&©®%#*>»•■□▪]|\(?\d\)?)\s+(?=(?:\+|00|0)\s?\d)/, '');
+    // "a a.tissen@…", "@ info@…", "= www…" (Icon vor E-Mail/Website)
+    r = r.replace(/^(?:[@&©®%#*=>»•■□▪Q]|[0Oo])\s+(?=[A-Za-z0-9._%+\-]+(?:\s[A-Za-z0-9._%+\-]+)?\s?@|www\.|https?:)/, '');
+    return r;
+  }
+
   function normalizePhone(raw) {
     let s = raw.replace(/[–—]/g, '-').replace(/[oO](?=\d)|(?<=\d)[oO]/g, '0').replace(/[lI|](?=\d)/g, '1');
     s = s.replace(/\(\s*0\s*\)/g, ' ');           // +49 (0) 241 → +49 241
@@ -111,7 +120,7 @@
       parts.forEach((p) => {
         const t = cleanLine(p);
         if (t && /[A-Za-z0-9ÄÖÜäöü]/.test(t) && t.replace(/[^A-Za-z0-9ÄÖÜäöüß@+]/g, '').length >= 2) {
-          lines.push({ text: t, height: l.height || 0, conf: l.conf == null ? 90 : l.conf, field: null, used: false });
+          lines.push({ text: stripIcon(t), raw: t, height: l.height || 0, conf: l.conf == null ? 90 : l.conf, field: null, used: false });
         }
       });
     });
@@ -158,7 +167,8 @@
         }
       }
     });
-    if (!f.website && emailDomain && !isFreemail) f.website = 'www.' + emailDomain;
+    let webFromEmail = false;
+    if (!f.website && emailDomain && !isFreemail) { f.website = 'www.' + emailDomain; webFromEmail = true; }
 
     // 3) Telefonnummern
     lines.forEach((l) => {
@@ -247,10 +257,16 @@
         if (!f.department) { f.department = l.text.replace(/^(abteilung|bereich|department|dept\.?)\s*[:.]?\s*/i, ''); l.used = true; l.field = 'department'; }
         return;
       }
-      if (TITLE_WORDS.some((w) => low.includes(w)) && !/\d{3,}/.test(l.text) && l.text.split(' ').length <= 9) {
-        if (!f.title) { f.title = l.text; l.used = true; l.field = 'title'; } else if (l.text.length < 60) { f.title += ', ' + l.text; l.used = true; l.field = 'title'; }
-      }
+      if (TITLE_WORDS.some((w) => low.includes(w)) && !/\d{3,}/.test(l.text) && l.text.split(' ').length <= 9 && l.conf >= 45) l._titleCand = true;
     });
+    {
+      const cands = lines.filter((l) => l._titleCand && !l.used);
+      const isSlogan = (l) => l.text.split(' ').length >= 3 && l.text === l.text.toUpperCase();
+      const good = cands.filter((l) => !isSlogan(l));
+      (good.length ? good : cands).slice(0, 2).forEach((l) => {
+        f.title = f.title ? f.title + ', ' + l.text : l.text; l.used = true; l.field = 'title';
+      });
+    }
 
     // 7) Name
     const localParts = emailLocal ? emailLocal.split(/[._\-]/).map(normLoose).filter((x) => x.length > 1) : [];
@@ -298,6 +314,26 @@
       f.firstName = cap(localParts[0]); f.lastName = cap(localParts[localParts.length - 1]);
     }
 
+    // Mehrere E-Mails: die zum Namen passende bevorzugen
+    if (emails.length > 1 && f.lastName) {
+      const ln = normLoose(f.lastName); const ln2 = norm(f.lastName);
+      const best = emails.find((e) => { const loc = normLoose(e.split('@')[0]); return loc.includes(ln) || loc.includes(ln2); });
+      if (best && best.toLowerCase() !== f.email) {
+        f.notes = f.notes.replace(/Weitere E-Mail: .*/, 'Weitere E-Mail: ' + emails.filter((e) => e !== best).join(', '));
+        f.email = best.toLowerCase();
+        if (webFromEmail) f.website = 'www.' + f.email.split('@')[1];
+      }
+    }
+    // E-Mail-Korrektur: "a tissen@…" → "a.tissen@…", wenn Initiale und Nachname passen
+    if (f.email && f.lastName) {
+      const emLine = lines.find((l) => l._hadEmail);
+      const src = emLine ? fixEmailText(emLine.raw || emLine.text) : '';
+      const m = src.match(/\b([a-z])[\s,]+([a-z0-9._%+\-]+)@([a-z0-9.\-]+\.[a-z]{2,})/i);
+      if (m && normLoose(m[1]) === normLoose(f.firstName).charAt(0) && normLoose(m[2]) === normLoose(f.lastName)) {
+        f.email = (m[1] + '.' + m[2] + '@' + m[3]).toLowerCase();
+      }
+    }
+
     // 8) Firma-Fallback: über E-Mail-Domain oder größte verbleibende Zeile
     if (!f.company) {
       const dn = norm(domainName);
@@ -306,9 +342,12 @@
         cand = lines.find((l) => !l.used && dn.length > 2 && (norm(l.text).includes(dn) || (dn.includes(norm(l.text)) && norm(l.text).length > 3)));
       }
       if (!cand) {
-        const rest = lines.filter((l) => !l.used && !/\d{3,}/.test(l.text) && l.text.length > 2);
-        rest.sort((a, b) => (b.height || 0) - (a.height || 0));
-        if (rest.length && rest[0].height && rest[0].height >= maxH * 0.8) cand = rest[0];
+        const plausible = (l) => l.conf >= 65 && !/\d{3,}/.test(l.text) && l.text.length > 2 &&
+          l.text.split(' ').filter((w) => w.length <= 2).length <= l.text.split(' ').length / 2;
+        const rest = lines.filter((l) => !l.used && plausible(l));
+        // Großgeschriebene Zeilen (Logo/Slogan) zuerst, dann nach Schriftgröße
+        rest.sort((a, b) => ((b.text === b.text.toUpperCase()) - (a.text === a.text.toUpperCase())) || ((b.height || 0) - (a.height || 0)));
+        if (rest.length) cand = rest[0];
       }
       if (cand) { f.company = cand.text; cand.used = true; cand.field = 'company'; }
       else if (dn && !isFreemail) f.company = cap(domainName);

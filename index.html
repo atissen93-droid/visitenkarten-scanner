@@ -46,6 +46,7 @@
     <section id="viewList" class="view">
       <div class="list-toolbar">
         <button id="btnScan" class="btn primary big">📷 Karte scannen</button>
+        <button id="btnPasteNew" class="btn">📋 Live Text</button>
         <button id="btnNew" class="btn">＋ Manuell</button>
       </div>
       <div class="search-row">
@@ -108,6 +109,12 @@
           </div>
         </div>
       </div>
+      <details class="box paste-box" id="pasteBox">
+        <summary>📋 Text von Apple Live Text einfügen (beste Erkennung)</summary>
+        <p class="muted small">In der Kamera-App die Karte anvisieren, unten rechts auf das Live-Text-Symbol tippen, „Alle kopieren“ wählen und hier einfügen. Die Erkennung läuft dabei ebenfalls vollständig auf dem iPad. Ein Foto oben ist optional und wird als Anhang gespeichert.</p>
+        <textarea id="pasteText" rows="7" placeholder="Erkannten Text hier einfügen …"></textarea>
+        <button type="button" class="btn small" id="btnPaste">Aus Zwischenablage einfügen</button>
+      </details>
       <div class="scan-actions">
         <label class="chk"><input type="checkbox" id="ocrOnBack" checked> Rückseite ebenfalls auslesen</label>
         <button id="btnOcr" class="btn primary big" disabled>Text erkennen ›</button>

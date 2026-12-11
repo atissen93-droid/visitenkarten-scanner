@@ -125,3 +125,4 @@ label > input, label > textarea, label > select { margin-top: 4px; font-size: 17
 .lock-icon { width: 72px; height: 72px; border-radius: 16px; }
 #btnForgot { margin-top: 18px; }
 #pwDlgFields label { margin-bottom: 10px; }
+.paste-box { margin-top: 16px; } .paste-box textarea { margin: 8px 0; font-size: 15px; }

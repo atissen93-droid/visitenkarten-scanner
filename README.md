@@ -24,6 +24,14 @@ Web-App für iPad/iPhone (und jeden modernen Browser): Visitenkarten fotografier
 - **Import** (Menü ⋯): vCard- und CSV-Dateien (Excel, Outlook, Google, Apple), Duplikate werden übersprungen; JSON-Sicherung wiederherstellen.
 - Einzelnen Kontakt **„Als vCard teilen“** → im Teilen-Menü „Kontakte“ wählen, um ihn ins iPad-Adressbuch zu übernehmen.
 
+## Beste Erkennung: Apple Live Text (auch auf dem iPad, offline)
+1. Kamera-App öffnen, Karte anvisieren, unten rechts auf das **Live-Text-Symbol** (Rahmen mit Zeilen) tippen.
+2. **Alle kopieren** wählen.
+3. In der Visitenkarten-App auf **📋 Live Text** tippen, **Aus Zwischenablage einfügen** (oder lange tippen → Einsetzen), optional ein Foto hinzufügen, dann **Text übernehmen**.
+
+Optional als Kurzbefehl (Kurzbefehle-App): *Foto aufnehmen* → *Text aus Bild extrahieren* → *In Zwischenablage kopieren*. Danach die App öffnen und wie oben einfügen.
+Wer die App in Safari (nicht vom Home-Bildschirm) nutzt, kann den Text auch per Adresse übergeben: `…/visitenkarten-scanner/#text=<URL-codierter Text>` – der Teil nach `#` wird nie an den Server gesendet.
+
 ## Wichtig
 - Daten liegen nur auf diesem Gerät. Regelmäßig **Sicherung (.json)** exportieren (z. B. in „Dateien“ auf dem iPad).
 - Safari-Websitedaten löschen oder die App vom Home-Bildschirm entfernen löscht auch die Kontakte.

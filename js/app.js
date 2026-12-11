@@ -126,20 +126,77 @@
   function resetScan() {
     ['front', 'back'].forEach((s) => { state.sides[s] = null; renderSide(s); });
     $('#ocrProgress').classList.add('hidden');
+    $('#pasteText').value = ''; $('#pasteBox').open = false;
     updateOcrBtn();
   }
-  function updateOcrBtn() { $('#btnOcr').disabled = !(state.sides.front || state.sides.back); }
+  function updateOcrBtn() {
+    const hasText = $('#pasteText').value.trim().length > 0;
+    $('#btnOcr').disabled = !(state.sides.front || state.sides.back || hasText);
+    $('#btnOcr').textContent = hasText ? 'Text übernehmen ›' : 'Text erkennen ›';
+  }
+  $('#pasteText').addEventListener('input', updateOcrBtn);
+  $('#btnPaste').addEventListener('click', async () => {
+    try { const t = await navigator.clipboard.readText(); if (t) { $('#pasteText').value = t; updateOcrBtn(); } else toast('Zwischenablage ist leer.'); }
+    catch (e) { toast('Bitte lange in das Textfeld tippen und „Einsetzen“ wählen.'); $('#pasteText').focus(); }
+  });
+  $('#btnPasteNew').addEventListener('click', () => { resetScan(); show('scan'); $('#pasteBox').open = true; $('#pasteText').focus(); });
 
   async function setSideImage(side, file) {
     if (!file) return;
     busy(true, 'Bild wird geladen …');
     try {
       const img = await loadImage(file);
-      const src = imgToCanvas(img, 3200);
-      state.sides[side] = { src, cur: copyCanvas(src), crop: null, cropping: false };
+      const src = imgToCanvas(img, 4032);
+      const auto = autoCrop(src);
+      state.sides[side] = { src, cur: auto || copyCanvas(src), crop: null, cropping: false };
       renderSide(side);
+      if (auto) toast('Karte automatisch zugeschnitten. Mit „Zurücksetzen“ siehst du wieder das ganze Foto.', 3000);
     } catch (e) { toast('Bild konnte nicht geladen werden: ' + e.message); }
     busy(false); updateOcrBtn();
+  }
+  /** Findet die Visitenkarte im Foto (größte helle bzw. sich abhebende Fläche) und schneidet sie aus. */
+  function autoCrop(src) {
+    try {
+      const S = 320 / Math.max(src.width, src.height);
+      const w = Math.round(src.width * S); const h = Math.round(src.height * S);
+      const c = document.createElement('canvas'); c.width = w; c.height = h;
+      const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(src, 0, 0, w, h);
+      const d = x.getImageData(0, 0, w, h).data; const g = new Uint8Array(w * h); const hist = new Uint32Array(256);
+      for (let i = 0; i < w * h; i++) { const v = (d[i * 4] * 299 + d[i * 4 + 1] * 587 + d[i * 4 + 2] * 114) / 1000 | 0; g[i] = v; hist[v]++; }
+      // Otsu-Schwelle
+      let sum = 0; for (let i = 0; i < 256; i++) sum += i * hist[i];
+      let sB = 0; let wB = 0; let best = 0; let thr = 128; const N = w * h;
+      for (let t = 0; t < 256; t++) { wB += hist[t]; if (!wB) continue; const wF = N - wB; if (!wF) break; sB += t * hist[t]; const mB = sB / wB; const mF = (sum - sB) / wF; const between = wB * wF * (mB - mF) * (mB - mF); if (between > best) { best = between; thr = t; } }
+      // Karte = Komponente, die NICHT den Rand dominiert (hell auf dunkel oder dunkel auf hell)
+      let borderBright = 0; let borderN = 0;
+      for (let i = 0; i < w; i++) { borderBright += g[i] > thr; borderBright += g[(h - 1) * w + i] > thr; borderN += 2; }
+      for (let j = 0; j < h; j++) { borderBright += g[j * w] > thr; borderBright += g[j * w + w - 1] > thr; borderN += 2; }
+      const cardBright = borderBright / borderN < 0.5;
+      const mask = new Uint8Array(N); for (let i = 0; i < N; i++) mask[i] = (g[i] > thr) === cardBright ? 1 : 0;
+      // größte zusammenhängende Fläche
+      const lab = new Int32Array(N); let bestBox = null; let bestA = 0; const stack = [];
+      for (let i = 0; i < N; i++) {
+        if (!mask[i] || lab[i]) continue;
+        let a = 0; let x0 = w; let y0 = h; let x1 = 0; let y1 = 0; stack.push(i); lab[i] = 1;
+        while (stack.length) {
+          const p = stack.pop(); const px = p % w; const py = (p / w) | 0; a++;
+          if (px < x0) x0 = px; if (px > x1) x1 = px; if (py < y0) y0 = py; if (py > y1) y1 = py;
+          const nb = [p - 1, p + 1, p - w, p + w];
+          for (let k = 0; k < 4; k++) { const q = nb[k]; if (q < 0 || q >= N || lab[q] || !mask[q]) continue; if ((k === 0 && px === 0) || (k === 1 && px === w - 1)) continue; lab[q] = 1; stack.push(q); }
+        }
+        if (a > bestA) { bestA = a; bestBox = { x0, y0, x1, y1 }; }
+      }
+      if (!bestBox) return null;
+      const bw = bestBox.x1 - bestBox.x0 + 1; const bh = bestBox.y1 - bestBox.y0 + 1;
+      const frac = (bw * bh) / N; const fill = bestA / (bw * bh); const ar = Math.max(bw, bh) / Math.min(bw, bh);
+      if (frac < 0.08 || frac > 0.85 || fill < 0.6 || ar < 1.2 || ar > 2.4) return null;
+      const m = 0.02 * Math.max(bw, bh);
+      const sx = Math.max(0, (bestBox.x0 - m) / S); const sy = Math.max(0, (bestBox.y0 - m) / S);
+      const ex = Math.min(src.width, (bestBox.x1 + 1 + m) / S); const ey = Math.min(src.height, (bestBox.y1 + 1 + m) / S);
+      const out = document.createElement('canvas'); out.width = Math.round(ex - sx); out.height = Math.round(ey - sy);
+      out.getContext('2d').drawImage(src, sx, sy, ex - sx, ey - sy, 0, 0, out.width, out.height);
+      return out;
+    } catch (e) { console.warn('Auto-Zuschnitt', e); return null; }
   }
   function copyCanvas(c) { const n = document.createElement('canvas'); n.width = c.width; n.height = c.height; n.getContext('2d').drawImage(c, 0, 0); return n; }
   function rotateCanvas(c, dir) {
@@ -222,7 +279,7 @@
   /** Bildaufbereitung: Größe, Graustufen, Kontrast, ggf. Invertieren (helle Schrift auf dunklem Grund). */
   function preprocess(src) {
     const long = Math.max(src.width, src.height);
-    const target = long < 1600 ? 1600 : Math.min(long, 2400);
+    const target = Math.min(2600, Math.max(2200, Math.min(long * 2, 2600)));
     const s = target / long;
     const c = document.createElement('canvas'); c.width = Math.round(src.width * s); c.height = Math.round(src.height * s);
     const x = c.getContext('2d', { willReadFrequently: true }); x.imageSmoothingQuality = 'high'; x.drawImage(src, 0, 0, c.width, c.height);
@@ -269,6 +326,8 @@
       const doBack = state.sides.back && $('#ocrOnBack').checked;
       const sides = [state.sides.front ? 'front' : null, doBack ? 'back' : null].filter(Boolean);
       let allLines = []; let text = '';
+      const pasted = $('#pasteText').value.trim();
+      if (pasted) { text = pasted; allLines = textToLines(pasted); sides.length = 0; }
       for (let i = 0; i < sides.length; i++) {
         const r = await ocrCanvas(state.sides[sides[i]].cur, sides[i] === 'front' ? 'Vorderseite' : 'Rückseite', i / sides.length, 1 / sides.length);
         allLines = allLines.concat(r.lines); text += (text ? '\n---\n' : '') + r.text;
@@ -291,6 +350,24 @@
       btn.disabled = false; $('#ocrProgress').classList.add('hidden');
     }
   });
+
+  function textToLines(t) {
+    return t.replace(/\r/g, '').split('\n').map((x) => x.trim()).filter(Boolean).map((x) => ({ text: x, height: 0, conf: 95 }));
+  }
+  /** Text aus Adresse übernehmen (#text=…, z. B. aus einem Kurzbefehl). Der Teil nach # wird nie an den Server gesendet. */
+  function takeHashText() {
+    const m = location.hash.match(/[#&]text=([^&]*)/);
+    if (!m) return null;
+    history.replaceState(null, '', location.pathname + location.search);
+    try { return decodeURIComponent(m[1].replace(/\+/g, ' ')); } catch (e) { return null; }
+  }
+  const hashText = takeHashText();
+  function applyHashText() {
+    if (!hashText) return;
+    resetScan(); show('scan'); $('#pasteBox').open = true; $('#pasteText').value = hashText; updateOcrBtn();
+    toast('Text aus Kurzbefehl übernommen. Optional Foto hinzufügen, dann „Text übernehmen“.', 5000);
+  }
+  window.addEventListener('hashchange', () => { const t = takeHashText(); if (t && DB.unlocked) { resetScan(); show('scan'); $('#pasteBox').open = true; $('#pasteText').value = t; updateOcrBtn(); } });
 
   $('#btnScan').addEventListener('click', () => { resetScan(); show('scan'); getWorker().catch(() => {}); });
   $('#btnNew').addEventListener('click', () => {
@@ -691,7 +768,7 @@
     try {
       if (setupMode) await DB.setup(pw); else await DB.unlock(pw);
       $('#pw1').value = ''; $('#pw2').value = '';
-      await loadContacts(); show('list'); requestPersist();
+      await loadContacts(); show('list'); requestPersist(); applyHashText();
     } catch (ex) { fail(ex.message); $('#pw1').select(); }
     busy(false);
   });
