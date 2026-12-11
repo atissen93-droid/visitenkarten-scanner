@@ -46,12 +46,13 @@
   }
 
   /* ---------------- Navigation ---------------- */
-  const TITLES = { list: 'Visitenkarten', scan: 'Karte scannen', edit: 'Kontakt', privacy: 'Datenschutz & Info' };
+  const TITLES = { list: 'Visitenkarten', scan: 'Karte scannen', edit: 'Kontakt', privacy: 'Datenschutz & Info', lock: 'Visitenkarten' };
   function show(view) {
     state.view = view;
-    ['list', 'scan', 'edit', 'privacy'].forEach((v) => $('#view' + v[0].toUpperCase() + v.slice(1)).classList.toggle('hidden', v !== view));
+    ['lock', 'list', 'scan', 'edit', 'privacy'].forEach((v) => $('#view' + v[0].toUpperCase() + v.slice(1)).classList.toggle('hidden', v !== view));
     $('#viewTitle').textContent = TITLES[view];
-    $('#btnBack').classList.toggle('hidden', view === 'list');
+    $('#btnBack').classList.toggle('hidden', view === 'list' || view === 'lock');
+    $('#btnMenu').classList.toggle('hidden', view === 'lock');
     window.scrollTo(0, 0);
     if (view === 'list') renderList();
     if (view === 'privacy') showStorageInfo();
@@ -61,6 +62,11 @@
     if (state.view === 'edit' && state.edit && state.edit.fromScan && state.edit.isNew) { state.edit = null; show('scan'); return; }
     state.edit = null; show('list');
   });
+
+  function lastEvent() {
+    const withEv = state.contacts.filter((c) => c.event).sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+    return withEv.length ? withEv[0].event : '';
+  }
 
   /* ---------------- Liste ---------------- */
   async function loadContacts() { state.contacts = await DB.allContacts(); }
@@ -269,7 +275,7 @@
       }
       const parsed = P.parse(allLines);
       const c = Object.assign(F.emptyContact(), parsed.fields);
-      c.id = DB.uid(); c.ocrText = text; c.event = localStorage.getItem('vk.lastEvent') || '';
+      c.id = DB.uid(); c.ocrText = text; c.event = lastEvent();
       const pending = [];
       for (const s of ['front', 'back']) {
         const st = state.sides[s]; if (!st) continue;
@@ -288,7 +294,7 @@
 
   $('#btnScan').addEventListener('click', () => { resetScan(); show('scan'); getWorker().catch(() => {}); });
   $('#btnNew').addEventListener('click', () => {
-    const c = F.emptyContact(); c.id = DB.uid(); c.event = localStorage.getItem('vk.lastEvent') || '';
+    const c = F.emptyContact(); c.id = DB.uid(); c.event = lastEvent();
     startEdit(c, { isNew: true, pending: [], ocrLines: null });
   });
 
@@ -426,7 +432,6 @@
       if (front && !c.thumb) { try { c.thumb = await thumbFrom(await loadImage(DB.blobOf(front))); } catch (err) { /* ok */ } }
       if (!front) c.thumb = '';
       await DB.saveContact(c);
-      if (c.event) localStorage.setItem('vk.lastEvent', c.event);
       requestPersist();
       await loadContacts();
       state.edit = null; toast('Gespeichert: ' + F.displayName(c)); show('list');
@@ -504,11 +509,24 @@
     // JSON-Sicherung
     const atts = [];
     for (const c of list) (await DB.attachmentsFor(c.id)).forEach((a) => atts.push(Object.assign({}, a, { data: undefined, dataB64: F.b64FromBuffer(a.data) })));
-    const json = JSON.stringify({ app: 'visitenkarten-scanner', version: 1, exportedAt: new Date().toISOString(), contacts: list, attachments: atts });
+    const payload = { app: 'visitenkarten-scanner', version: 1, exportedAt: new Date().toISOString(), contacts: list, attachments: atts };
+    busy(true, 'Sicherung wird verschlüsselt …');
+    const json = JSON.stringify(await DB.encryptBackup(payload, state.backupPw));
+    state.backupPw = null;
     return { blob: new Blob([json], { type: 'application/json' }), name: 'sicherung_' + base + '.json' };
   }
 
   async function doExport(mode) {
+    if ($('input[name=fmt]:checked', $('#exportDlg')).value === 'json') {
+      const v = await askPassword({
+        title: 'Passwort für die Sicherung',
+        text: 'Die Sicherungsdatei wird mit diesem Passwort verschlüsselt. Sie können Ihr App-Passwort oder ein eigenes verwenden – ohne dieses Passwort lässt sich die Sicherung nicht wiederherstellen.',
+        fields: [{ id: 'a', label: 'Passwort', ac: 'new-password' }, { id: 'b', label: 'Passwort wiederholen', ac: 'new-password' }],
+        validate: (x) => (x.a.length < 8 ? 'Mindestens 8 Zeichen.' : x.a !== x.b ? 'Die Passwörter stimmen nicht überein.' : null)
+      });
+      if (!v) return;
+      state.backupPw = v.a;
+    }
     busy(true, 'Export wird erstellt …');
     try {
       const { blob, name } = await buildExport();
@@ -582,8 +600,17 @@
     const file = e.target.files[0]; e.target.value = ''; closeMenu(); if (!file) return;
     busy(true, 'Sicherung wird eingelesen …');
     try {
-      const data = JSON.parse(await F.readText(file));
-      if (data.app !== 'visitenkarten-scanner' || !Array.isArray(data.contacts)) throw new Error('Keine gültige Sicherungsdatei dieser App.');
+      let data = JSON.parse(await F.readText(file));
+      if (data.app !== 'visitenkarten-scanner') throw new Error('Keine gültige Sicherungsdatei dieser App.');
+      if (data.encrypted) {
+        busy(false);
+        let pw = null;
+        const v = await askPassword({ title: 'Sicherung entschlüsseln', text: 'Passwort, mit dem die Sicherung erstellt wurde:', fields: [{ id: 'a', label: 'Passwort', ac: 'current-password' }],
+          check: async (x) => { try { busy(true, 'Entschlüsseln …'); data = await DB.decryptBackup(data, x.a); pw = x.a; return null; } catch (err) { return err.message; } finally { busy(false); } } });
+        if (!v || !pw) return;
+        busy(true, 'Sicherung wird eingelesen …');
+      }
+      if (!Array.isArray(data.contacts)) throw new Error('Keine gültige Sicherungsdatei dieser App.');
       for (const c of data.contacts) await DB.saveContact(c);
       for (const a of data.attachments || []) { const att = Object.assign({}, a, { data: F.bufferFromB64(a.dataB64) }); delete att.dataB64; await DB.saveAttachment(att); }
       await loadContacts(); renderList(); requestPersist();
@@ -601,10 +628,20 @@
     closeMenu();
     if (act === 'export-all') openExport(null);
     if (act === 'privacy') show('privacy');
+    if (act === 'lock') lockNow();
+    if (act === 'changepw') {
+      const v = await askPassword({
+        title: 'Passwort ändern', text: 'Mindestens 8 Zeichen. Gut merken: Ohne Passwort sind die Daten nicht wiederherstellbar.',
+        fields: [{ id: 'o', label: 'Aktuelles Passwort', ac: 'current-password' }, { id: 'a', label: 'Neues Passwort', ac: 'new-password' }, { id: 'b', label: 'Neues Passwort wiederholen', ac: 'new-password' }],
+        validate: (x) => (x.a.length < 8 ? 'Das neue Passwort muss mindestens 8 Zeichen haben.' : x.a !== x.b ? 'Die neuen Passwörter stimmen nicht überein.' : null),
+        check: async (x) => { try { busy(true, 'Passwort wird geändert …'); await DB.changePassword(x.o, x.a); return null; } catch (err) { return err.message; } finally { busy(false); } }
+      });
+      if (v) toast('Passwort geändert.');
+    }
     if (act === 'wipe') {
       if (!confirm('Wirklich ALLE ' + state.contacts.length + ' Kontakte inklusive Fotos und Anhänge unwiderruflich löschen?')) return;
       if (prompt('Zur Bestätigung bitte LÖSCHEN eingeben:') !== 'LÖSCHEN') { toast('Abgebrochen.'); return; }
-      await DB.clearAll(); localStorage.removeItem('vk.lastEvent'); state.selected.clear(); await loadContacts(); toast('Alle Daten wurden gelöscht.'); show('list');
+      await DB.clearAll(false); state.selected.clear(); await loadContacts(); toast('Alle Daten wurden gelöscht.'); show('list');
     }
   });
   $('#exportDlg').addEventListener('click', (e) => { if (e.target === $('#exportDlg')) $('#exportDlg').classList.add('hidden'); });
@@ -625,7 +662,75 @@
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
     navigator.serviceWorker.register('sw.js').catch((e) => console.warn('Service Worker:', e));
   }
-  loadContacts().then(() => show('list')).catch((e) => toast('Datenbank nicht verfügbar: ' + e.message + '\n(Privater Modus?)', 8000));
+  /* ---------------- Sperre / Passwort ---------------- */
+  let setupMode = false;
+  async function showLock() {
+    try { setupMode = !(await DB.isSetUp()); } catch (e) { toast('Datenbank nicht verfügbar: ' + e.message + '\n(Privater Modus?)', 8000); return; }
+    $('#lockTitle').textContent = setupMode ? 'Passwort festlegen' : 'App entsperren';
+    $('#lockText').textContent = setupMode
+      ? 'Ihre Kontakte werden mit diesem Passwort verschlüsselt gespeichert (AES-256). Ohne Passwort sind die Daten nicht lesbar – auch nicht in iCloud- oder Geräte-Backups. Wichtig: Wer das Passwort vergisst, verliert die Daten. Mindestens 8 Zeichen.'
+      : 'Ihre Kontakte sind verschlüsselt. Bitte Passwort eingeben.';
+    $('#pw2Row').classList.toggle('hidden', !setupMode);
+    $('#pw1').autocomplete = setupMode ? 'new-password' : 'current-password';
+    $('#lockBtn').textContent = setupMode ? 'Passwort festlegen' : 'Entsperren';
+    $('#btnForgot').classList.toggle('hidden', setupMode);
+    $('#lockErr').classList.add('hidden');
+    if (!DB.cryptoAvailable) { $('#lockErr').textContent = 'Verschlüsselung nicht verfügbar. Die App muss über HTTPS geöffnet werden.'; $('#lockErr').classList.remove('hidden'); $('#lockBtn').disabled = true; }
+    show('lock');
+    setTimeout(() => $('#pw1').focus(), 50);
+  }
+  $('#lockForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const pw = $('#pw1').value; const err = $('#lockErr'); err.classList.add('hidden');
+    const fail = (m) => { err.textContent = m; err.classList.remove('hidden'); };
+    if (setupMode) {
+      if (pw.length < 8) return fail('Das Passwort muss mindestens 8 Zeichen haben.');
+      if (pw !== $('#pw2').value) return fail('Die Passwörter stimmen nicht überein.');
+    }
+    busy(true, setupMode ? 'Verschlüsselung wird eingerichtet …' : 'Entsperren …');
+    try {
+      if (setupMode) await DB.setup(pw); else await DB.unlock(pw);
+      $('#pw1').value = ''; $('#pw2').value = '';
+      await loadContacts(); show('list'); requestPersist();
+    } catch (ex) { fail(ex.message); $('#pw1').select(); }
+    busy(false);
+  });
+  $('#btnForgot').addEventListener('click', async () => {
+    if (!confirm('Ohne Passwort können die verschlüsselten Daten nicht wiederhergestellt werden. Alle Kontakte, Fotos und Anhänge löschen und mit neuem Passwort beginnen?')) return;
+    if (prompt('Zur Bestätigung bitte LÖSCHEN eingeben:') !== 'LÖSCHEN') return;
+    await DB.clearAll(true); location.reload();
+  });
+  function lockNow() { DB.lock(); location.reload(); } // Neuladen entfernt alle entschlüsselten Daten aus dem Speicher
+
+  // Automatische Sperre nach 5 Minuten im Hintergrund
+  let hiddenAt = 0;
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) hiddenAt = Date.now();
+    else if (hiddenAt && Date.now() - hiddenAt > 5 * 60 * 1000 && DB.unlocked) lockNow();
+  });
+
+  /** Kleiner Passwort-Dialog. Liefert die Werte oder null. */
+  function askPassword(o) {
+    return new Promise((resolve) => {
+      const dlg = $('#pwDlg'); const form = $('#pwDlgForm');
+      $('#pwDlgTitle').textContent = o.title; $('#pwDlgText').textContent = o.text || '';
+      $('#pwDlgFields').innerHTML = o.fields.map((f) => '<label>' + esc(f.label) + '<input type="password" data-k="' + f.id + '" autocomplete="' + (f.ac || 'off') + '"></label>').join('');
+      $('#pwDlgErr').classList.add('hidden'); dlg.classList.remove('hidden');
+      setTimeout(() => { const i = $('input', dlg); if (i) i.focus(); }, 50);
+      const done = (v) => { dlg.classList.add('hidden'); form.onsubmit = null; $('#pwDlgCancel').onclick = null; $('#pwDlgFields').innerHTML = ''; resolve(v); };
+      $('#pwDlgCancel').onclick = () => done(null);
+      form.onsubmit = async (e) => {
+        e.preventDefault();
+        const v = {}; $$('input', dlg).forEach((i) => { v[i.dataset.k] = i.value; });
+        const showErr = (m) => { $('#pwDlgErr').textContent = m; $('#pwDlgErr').classList.remove('hidden'); };
+        const err = o.validate ? o.validate(v) : null; if (err) return showErr(err);
+        if (o.check) { const e2 = await o.check(v); if (e2) return showErr(e2); }
+        done(v);
+      };
+    });
+  }
+
+  showLock();
 
   // für Tests
   window.__vk = { state, preprocess, ocrCanvas, getWorker };

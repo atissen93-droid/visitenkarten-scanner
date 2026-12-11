@@ -1,5 +1,5 @@
 /* Service Worker: speichert die App-Dateien für den Offline-Betrieb. Keine Kontaktdaten. */
-const VERSION = 'vk-v1.0.0';
+const VERSION = 'vk-v1.1.0';
 const FILES = [
   './', './index.html', './css/style.css', './js/app.js', './js/parser.js', './js/db.js', './js/formats.js',
   './manifest.webmanifest', './icons/icon-192.png', './icons/icon-512.png', './icons/apple-touch-icon.png',

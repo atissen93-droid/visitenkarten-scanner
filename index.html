@@ -26,6 +26,22 @@
   </header>
 
   <main>
+    <!-- Sperrbildschirm -->
+    <section id="viewLock" class="view hidden">
+      <div class="lock-box box">
+        <img src="icons/icon-192.png" alt="" class="lock-icon">
+        <h2 id="lockTitle">App entsperren</h2>
+        <p id="lockText" class="muted"></p>
+        <form id="lockForm" autocomplete="off">
+          <label>Passwort<input type="password" id="pw1" autocomplete="current-password" required></label>
+          <label id="pw2Row" class="hidden">Passwort wiederholen<input type="password" id="pw2" autocomplete="new-password"></label>
+          <p id="lockErr" class="warn hidden"></p>
+          <button type="submit" class="btn primary big block" id="lockBtn">Entsperren</button>
+        </form>
+        <button type="button" id="btnForgot" class="btn small danger hidden">Passwort vergessen – alles löschen und neu beginnen</button>
+      </div>
+    </section>
+
     <!-- Liste -->
     <section id="viewList" class="view">
       <div class="list-toolbar">
@@ -176,7 +192,10 @@
           <li>Die Texterkennung (Tesseract OCR) läuft direkt auf dem iPad. Programmcode und Sprachdaten sind Teil der App, es wird nichts aus dem Internet nachgeladen.</li>
           <li>Es gibt keinen Server, keine Cloud, kein Benutzerkonto, kein Tracking, keine Analyse und keine Cookies. Eine Content-Security-Policy blockiert technisch alle Verbindungen zu fremden Adressen.</li>
           <li>Daten verlassen das Gerät nur, wenn Sie selbst exportieren oder teilen (vCard, CSV, ZIP, Sicherung).</li>
-          <li>Schutz der Daten auf dem Gerät: über die iPad-Gerätesperre (Code/Face ID/Touch ID) und die Geräteverschlüsselung von iPadOS.</li>
+          <li><strong>Verschlüsselung:</strong> Kontakte, Fotos und Anhänge werden mit AES-256-GCM verschlüsselt gespeichert. Der Schlüssel wird aus Ihrem App-Passwort abgeleitet (PBKDF2-SHA-256, 600.000 Runden) und nie gespeichert. Ohne Passwort sind die Daten auch in Geräte- oder iCloud-Backups nicht lesbar.</li>
+          <li>Die App sperrt sich automatisch nach 5 Minuten im Hintergrund. Zusätzlich schützt die iPad-Gerätesperre (Code/Face ID/Touch ID).</li>
+          <li><strong>Passwort vergessen = Daten verloren.</strong> Es gibt keine Hintertür und keine Wiederherstellung.</li>
+          <li>Sicherungsdateien (.json) werden ebenfalls verschlüsselt. vCard-, CSV- und ZIP-Exporte sind dagegen unverschlüsselt, weil andere Programme sie lesen müssen.</li>
           <li>Löschen: Jeder Kontakt kann einzeln gelöscht werden (inkl. Fotos und Anhängen), unter „Alles löschen“ der gesamte Bestand.</li>
           <li>Hinweis: Wird die Website-Datenspeicherung in Safari gelöscht oder die App vom Home-Bildschirm entfernt, gehen die Daten verloren. Bitte regelmäßig eine Sicherung exportieren und sicher aufbewahren.</li>
         </ul>
@@ -201,6 +220,9 @@
       <h3>Import</h3>
       <label class="btn block">vCard (.vcf) oder CSV importieren …<input type="file" id="importFile" accept=".vcf,.vcard,.csv,.txt,text/vcard,text/x-vcard,text/csv,text/plain" multiple hidden></label>
       <label class="btn block">Sicherung (.json) wiederherstellen …<input type="file" id="restoreFile" accept=".json,application/json" hidden></label>
+      <h3>Sicherheit</h3>
+      <button class="btn block" data-act="lock">🔒 Jetzt sperren</button>
+      <button class="btn block" data-act="changepw">Passwort ändern …</button>
       <h3>Sonstiges</h3>
       <button class="btn block" data-act="privacy">Datenschutz &amp; Info</button>
       <button class="btn block danger" data-act="wipe">Alles löschen …</button>
@@ -217,7 +239,7 @@
         <label><input type="radio" name="fmt" value="csv"> <b>CSV (Excel, deutsch)</b> – Semikolon, UTF-8</label>
         <label><input type="radio" name="fmt" value="csv-outlook"> <b>CSV (Outlook/Google)</b> – Komma, englische Spaltennamen</label>
         <label><input type="radio" name="fmt" value="zip"> <b>ZIP mit Anhängen</b> – vCard + CSV + Kartenfotos + Dateien</label>
-        <label><input type="radio" name="fmt" value="json"> <b>Vollständige Sicherung (.json)</b> – zum Wiederherstellen in dieser App</label>
+        <label><input type="radio" name="fmt" value="json"> <b>Verschlüsselte Sicherung (.json)</b> – alles inkl. Anhänge, mit Passwort geschützt, zum Wiederherstellen</label>
       </div>
       <label class="chk"><input type="checkbox" id="vcfPhoto"> Kartenfoto als Kontaktbild in vCard einbetten</label>
       <div class="dlg-actions">
@@ -227,6 +249,20 @@
       </div>
       <p class="muted small">Exportdateien enthalten personenbezogene Daten – bitte nur verschlüsselt weitergeben bzw. speichern.</p>
     </div>
+  </div>
+
+  <!-- Passwort-Dialog -->
+  <div id="pwDlg" class="sheet hidden" role="dialog" aria-label="Passwort">
+    <form class="sheet-body" id="pwDlgForm" autocomplete="off">
+      <h3 id="pwDlgTitle">Passwort</h3>
+      <p id="pwDlgText" class="muted small"></p>
+      <div id="pwDlgFields"></div>
+      <p id="pwDlgErr" class="warn hidden"></p>
+      <div class="dlg-actions">
+        <button type="submit" class="btn primary">OK</button>
+        <button type="button" class="btn" id="pwDlgCancel">Abbrechen</button>
+      </div>
+    </form>
   </div>
 
   <!-- Import-Ergebnis / Hinweise -->

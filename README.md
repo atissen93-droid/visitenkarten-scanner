@@ -5,20 +5,22 @@ Web-App für iPad/iPhone (und jeden modernen Browser): Visitenkarten fotografier
 ## Datenschutz
 - Kein Server, keine Cloud, kein Tracking. OCR-Engine und Sprachdaten liegen in `lib/` und werden nicht nachgeladen.
 - Content-Security-Policy erlaubt nur Verbindungen zur eigenen Adresse.
-- Kontakte, Fotos und Anhänge liegen ausschließlich im Browser-Speicher (IndexedDB) des Geräts.
+- Kontakte, Fotos und Anhänge liegen ausschließlich im Browser-Speicher (IndexedDB) des Geräts, **verschlüsselt mit AES-256-GCM**. Der Schlüssel wird aus dem App-Passwort abgeleitet (PBKDF2-SHA-256, 600.000 Runden) und nie gespeichert. Ohne Passwort sind die Daten auch in iCloud-/Geräte-Backups nicht lesbar.
+- Automatische Sperre nach 5 Minuten im Hintergrund, manuelle Sperre im Menü, Passwort änderbar. **Passwort vergessen = Daten verloren** (keine Hintertür).
+- Sicherungsdateien (.json) sind ebenfalls passwortverschlüsselt. vCard/CSV/ZIP-Exporte sind unverschlüsselt (andere Programme müssen sie lesen).
 - Der Webserver (z. B. GitHub Pages) liefert nur den Programmcode aus; er sieht beim Laden die IP-Adresse des Geräts, aber nie Kontaktdaten.
 
 ## Installation auf dem iPad
 1. In **Safari** die App-Adresse öffnen (z. B. `https://<benutzer>.github.io/visitenkarten-scanner/`).
 2. **Teilen** (Quadrat mit Pfeil) → **Zum Home-Bildschirm** → Hinzufügen.
-3. App vom Home-Bildschirm starten und einmal kurz warten (ca. 20 MB werden für den Offline-Betrieb gespeichert).
+3. App vom Home-Bildschirm starten, **App-Passwort festlegen** und einmal kurz warten (ca. 20 MB werden für den Offline-Betrieb gespeichert).
 4. Ab jetzt funktioniert alles offline. Beim ersten Foto Kamera-Zugriff erlauben.
 
 ## Bedienung
 - **Karte scannen** → Vorder- und optional Rückseite fotografieren → bei Bedarf drehen/zuschneiden → **Text erkennen**.
 - Ergebnis prüfen: Jede erkannte Zeile lässt sich per Auswahlfeld einem Feld zuordnen; alle Felder sind editierbar.
 - **Anhänge**: beliebige Dateien oder weitere Fotos je Kontakt.
-- **Export** (Menü ⋯ oder Auswahl): vCard (.vcf), CSV (Excel deutsch), CSV (Outlook/Google), ZIP mit Anhängen, JSON-Sicherung.
+- **Export** (Menü ⋯ oder Auswahl): vCard (.vcf), CSV (Excel deutsch), CSV (Outlook/Google), ZIP mit Anhängen, verschlüsselte JSON-Sicherung.
 - **Import** (Menü ⋯): vCard- und CSV-Dateien (Excel, Outlook, Google, Apple), Duplikate werden übersprungen; JSON-Sicherung wiederherstellen.
 - Einzelnen Kontakt **„Als vCard teilen“** → im Teilen-Menü „Kontakte“ wählen, um ihn ins iPad-Adressbuch zu übernehmen.
 
