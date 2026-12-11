@@ -1,0 +1,632 @@
+/* Visitenkarten-Scanner – App-Logik. Keine Netzwerkzugriffe außer auf eigene App-Dateien. */
+(function () {
+  'use strict';
+  const $ = (s, r) => (r || document).querySelector(s);
+  const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
+  const F = window.VKFormats; const DB = window.VKDB; const P = window.VKParser;
+  const abs = (p) => new URL(p, location.href).href.replace(/\/$/, '');
+
+  const state = {
+    contacts: [], selected: new Set(), view: 'list',
+    sides: { front: null, back: null },
+    edit: null, // {contact, isNew, existing:[], pending:[], removed:[], dirty, ocrLines}
+    exportIds: null
+  };
+
+  /* ---------------- Hilfsfunktionen ---------------- */
+  function toast(msg, ms) {
+    const t = $('#toast'); t.textContent = msg; t.classList.remove('hidden');
+    clearTimeout(toast._t); toast._t = setTimeout(() => t.classList.add('hidden'), ms || 3500);
+  }
+  function busy(on, text) { $('#busy').classList.toggle('hidden', !on); if (text) $('#busyText').textContent = text; }
+  function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+  function today() { return new Date().toISOString().slice(0, 10); }
+  function fmtSize(n) { return n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB'; }
+  function canvasToBlob(c, type, q) { return new Promise((res) => c.toBlob(res, type || 'image/jpeg', q || 0.85)); }
+  function scaleCanvas(src, maxSide) {
+    const s = Math.min(1, maxSide / Math.max(src.width, src.height));
+    const c = document.createElement('canvas'); c.width = Math.round(src.width * s); c.height = Math.round(src.height * s);
+    const x = c.getContext('2d'); x.imageSmoothingQuality = 'high'; x.drawImage(src, 0, 0, c.width, c.height); return c;
+  }
+  async function loadImage(blob) {
+    const url = URL.createObjectURL(blob);
+    try {
+      const img = new Image(); img.src = url; await img.decode(); return img;
+    } finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
+  }
+  function imgToCanvas(img, maxSide) {
+    const w = img.naturalWidth || img.width; const h = img.naturalHeight || img.height;
+    const s = Math.min(1, maxSide / Math.max(w, h));
+    const c = document.createElement('canvas'); c.width = Math.round(w * s); c.height = Math.round(h * s);
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); return c;
+  }
+  async function thumbFrom(canvasOrImg) {
+    const c = canvasOrImg instanceof HTMLCanvasElement ? scaleCanvas(canvasOrImg, 260) : imgToCanvas(canvasOrImg, 260);
+    return c.toDataURL('image/jpeg', 0.7);
+  }
+
+  /* ---------------- Navigation ---------------- */
+  const TITLES = { list: 'Visitenkarten', scan: 'Karte scannen', edit: 'Kontakt', privacy: 'Datenschutz & Info' };
+  function show(view) {
+    state.view = view;
+    ['list', 'scan', 'edit', 'privacy'].forEach((v) => $('#view' + v[0].toUpperCase() + v.slice(1)).classList.toggle('hidden', v !== view));
+    $('#viewTitle').textContent = TITLES[view];
+    $('#btnBack').classList.toggle('hidden', view === 'list');
+    window.scrollTo(0, 0);
+    if (view === 'list') renderList();
+    if (view === 'privacy') showStorageInfo();
+  }
+  $('#btnBack').addEventListener('click', () => {
+    if (state.view === 'edit' && state.edit && state.edit.dirty && !confirm('Änderungen verwerfen?')) return;
+    if (state.view === 'edit' && state.edit && state.edit.fromScan && state.edit.isNew) { state.edit = null; show('scan'); return; }
+    state.edit = null; show('list');
+  });
+
+  /* ---------------- Liste ---------------- */
+  async function loadContacts() { state.contacts = await DB.allContacts(); }
+  function matches(c, q) {
+    if (!q) return true;
+    const hay = F.FIELDS.map((k) => c[k] || '').join(' ').toLowerCase();
+    return q.toLowerCase().split(/\s+/).every((w) => hay.includes(w));
+  }
+  function sorted(list) {
+    const s = $('#sort').value; const cmp = (a, b) => a.localeCompare(b, 'de', { sensitivity: 'base' });
+    if (s === 'last') return list.sort((a, b) => cmp((a.lastName || a.company || '') + a.firstName, (b.lastName || b.company || '') + b.firstName));
+    if (s === 'company') return list.sort((a, b) => cmp(a.company || '~', b.company || '~') || cmp(a.lastName || '', b.lastName || ''));
+    return list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+  }
+  function renderList() {
+    const q = $('#search').value.trim();
+    const list = sorted(state.contacts.filter((c) => matches(c, q)));
+    const ul = $('#contactList'); ul.innerHTML = '';
+    list.forEach((c) => {
+      const li = document.createElement('li'); li.dataset.id = c.id;
+      const initials = ((c.firstName || '')[0] || '') + ((c.lastName || c.company || '?')[0] || '');
+      li.innerHTML =
+        '<input type="checkbox" class="sel" aria-label="Auswählen"' + (state.selected.has(c.id) ? ' checked' : '') + '>' +
+        (c.thumb ? '<img class="thumb" alt="" src="' + esc(c.thumb) + '">' : '<div class="thumb ph">' + esc(initials.toUpperCase()) + '</div>') +
+        '<div class="info"><div class="name">' + esc(F.displayName(c)) + '</div>' +
+        '<div class="sub">' + esc([c.title, c.company].filter(Boolean).join(' · ')) + '</div>' +
+        '<div class="sub">' + esc([c.email, c.phoneMobile || c.phoneWork, c.city].filter(Boolean).join(' · ')) +
+        (c.event ? '<span class="badge">' + esc(c.event) + '</span>' : '') + '</div></div>';
+      ul.appendChild(li);
+    });
+    $('#emptyHint').classList.toggle('hidden', state.contacts.length > 0);
+    updateSelInfo();
+  }
+  function updateSelInfo() {
+    const n = state.selected.size;
+    $('#selInfo').textContent = n ? n + ' ausgewählt' : state.contacts.length + ' Kontakte';
+    $('#btnExportSel').disabled = n === 0;
+    $('#selAll').checked = n > 0 && n === state.contacts.length;
+  }
+  $('#contactList').addEventListener('click', (e) => {
+    const li = e.target.closest('li'); if (!li) return;
+    if (e.target.classList.contains('sel')) {
+      if (e.target.checked) state.selected.add(li.dataset.id); else state.selected.delete(li.dataset.id);
+      updateSelInfo(); return;
+    }
+    openContact(li.dataset.id);
+  });
+  $('#selAll').addEventListener('change', (e) => {
+    state.selected = e.target.checked ? new Set(state.contacts.map((c) => c.id)) : new Set(); renderList();
+  });
+  $('#search').addEventListener('input', renderList);
+  $('#sort').addEventListener('change', renderList);
+  $('#btnExportSel').addEventListener('click', () => openExport(Array.from(state.selected)));
+
+  /* ---------------- Scan: Bildbearbeitung ---------------- */
+  function sideEl(side) { return $('.side[data-side="' + side + '"]'); }
+  function resetScan() {
+    ['front', 'back'].forEach((s) => { state.sides[s] = null; renderSide(s); });
+    $('#ocrProgress').classList.add('hidden');
+    updateOcrBtn();
+  }
+  function updateOcrBtn() { $('#btnOcr').disabled = !(state.sides.front || state.sides.back); }
+
+  async function setSideImage(side, file) {
+    if (!file) return;
+    busy(true, 'Bild wird geladen …');
+    try {
+      const img = await loadImage(file);
+      const src = imgToCanvas(img, 3200);
+      state.sides[side] = { src, cur: copyCanvas(src), crop: null, cropping: false };
+      renderSide(side);
+    } catch (e) { toast('Bild konnte nicht geladen werden: ' + e.message); }
+    busy(false); updateOcrBtn();
+  }
+  function copyCanvas(c) { const n = document.createElement('canvas'); n.width = c.width; n.height = c.height; n.getContext('2d').drawImage(c, 0, 0); return n; }
+  function rotateCanvas(c, dir) {
+    const n = document.createElement('canvas'); n.width = c.height; n.height = c.width;
+    const x = n.getContext('2d'); x.translate(n.width / 2, n.height / 2); x.rotate(dir * Math.PI / 2); x.drawImage(c, -c.width / 2, -c.height / 2); return n;
+  }
+  function renderSide(side) {
+    const el = sideEl(side); const st = state.sides[side];
+    $('.side-empty', el).classList.toggle('hidden', !!st);
+    $('.side-edit', el).classList.toggle('hidden', !st);
+    if (!st) return;
+    const cv = $('.edit-canvas', el);
+    const disp = Math.min(1, 1400 / Math.max(st.cur.width, st.cur.height));
+    cv.width = Math.round(st.cur.width * disp); cv.height = Math.round(st.cur.height * disp);
+    const x = cv.getContext('2d'); x.drawImage(st.cur, 0, 0, cv.width, cv.height);
+    if (st.cropping && st.crop) {
+      const r = normRect(st.crop);
+      x.fillStyle = 'rgba(0,0,0,.55)';
+      x.fillRect(0, 0, cv.width, r.y); x.fillRect(0, r.y + r.h, cv.width, cv.height - r.y - r.h);
+      x.fillRect(0, r.y, r.x, r.h); x.fillRect(r.x + r.w, r.y, cv.width - r.x - r.w, r.h);
+      x.strokeStyle = '#ffc83c'; x.lineWidth = Math.max(2, cv.width / 300); x.strokeRect(r.x, r.y, r.w, r.h);
+    }
+    $('.crop-toggle', el).classList.toggle('hidden', st.cropping);
+    $('.crop-apply', el).classList.toggle('hidden', !st.cropping);
+    $('.crop-hint', el).classList.toggle('hidden', !st.cropping);
+  }
+  function normRect(r) { return { x: Math.min(r.x0, r.x1), y: Math.min(r.y0, r.y1), w: Math.abs(r.x1 - r.x0), h: Math.abs(r.y1 - r.y0) }; }
+
+  ['front', 'back'].forEach((side) => {
+    const el = sideEl(side);
+    $$('input[type=file]', el).forEach((inp) => inp.addEventListener('change', () => { setSideImage(side, inp.files[0]); inp.value = ''; }));
+    $('.rot-l', el).addEventListener('click', () => { const s = state.sides[side]; s.cur = rotateCanvas(s.cur, -1); s.cropping = false; renderSide(side); });
+    $('.rot-r', el).addEventListener('click', () => { const s = state.sides[side]; s.cur = rotateCanvas(s.cur, 1); s.cropping = false; renderSide(side); });
+    $('.reset', el).addEventListener('click', () => { const s = state.sides[side]; s.cur = copyCanvas(s.src); s.cropping = false; s.crop = null; renderSide(side); });
+    $('.remove', el).addEventListener('click', () => { state.sides[side] = null; renderSide(side); updateOcrBtn(); });
+    $('.crop-toggle', el).addEventListener('click', () => { const s = state.sides[side]; s.cropping = true; s.crop = null; renderSide(side); });
+    $('.crop-apply', el).addEventListener('click', () => {
+      const s = state.sides[side]; const cv = $('.edit-canvas', el);
+      if (s.crop) {
+        const r = normRect(s.crop); const k = s.cur.width / cv.width;
+        if (r.w > 20 && r.h > 20) {
+          const n = document.createElement('canvas'); n.width = Math.round(r.w * k); n.height = Math.round(r.h * k);
+          n.getContext('2d').drawImage(s.cur, r.x * k, r.y * k, r.w * k, r.h * k, 0, 0, n.width, n.height); s.cur = n;
+        }
+      }
+      s.cropping = false; s.crop = null; renderSide(side);
+    });
+    const cv = $('.edit-canvas', el);
+    const pos = (e) => { const b = cv.getBoundingClientRect(); return { x: (e.clientX - b.left) * cv.width / b.width, y: (e.clientY - b.top) * cv.height / b.height }; };
+    cv.addEventListener('pointerdown', (e) => {
+      const s = state.sides[side]; if (!s || !s.cropping) return;
+      cv.setPointerCapture(e.pointerId); const p = pos(e); s.crop = { x0: p.x, y0: p.y, x1: p.x, y1: p.y }; s.dragging = true; e.preventDefault();
+    });
+    cv.addEventListener('pointermove', (e) => {
+      const s = state.sides[side]; if (!s || !s.dragging) return;
+      const p = pos(e); s.crop.x1 = Math.max(0, Math.min(cv.width, p.x)); s.crop.y1 = Math.max(0, Math.min(cv.height, p.y)); renderSide(side);
+    });
+    const end = () => { const s = state.sides[side]; if (s) s.dragging = false; };
+    cv.addEventListener('pointerup', end); cv.addEventListener('pointercancel', end);
+  });
+
+  /* ---------------- OCR ---------------- */
+  let workerP = null; let progressCb = null;
+  function getWorker() {
+    if (workerP) return workerP;
+    workerP = Tesseract.createWorker(['deu', 'eng'], 1, {
+      workerPath: abs('lib/worker.min.js'),
+      corePath: abs('lib/core'),
+      langPath: abs('lib/lang'),
+      workerBlobURL: false,
+      gzip: true,
+      logger: (m) => { if (progressCb) progressCb(m); }
+    }).then(async (w) => {
+      await w.setParameters({ tessedit_pageseg_mode: '11', preserve_interword_spaces: '1', user_defined_dpi: '300' });
+      return w;
+    }).catch((e) => { workerP = null; throw e; });
+    return workerP;
+  }
+
+  /** Bildaufbereitung: Größe, Graustufen, Kontrast, ggf. Invertieren (helle Schrift auf dunklem Grund). */
+  function preprocess(src) {
+    const long = Math.max(src.width, src.height);
+    const target = long < 1600 ? 1600 : Math.min(long, 2400);
+    const s = target / long;
+    const c = document.createElement('canvas'); c.width = Math.round(src.width * s); c.height = Math.round(src.height * s);
+    const x = c.getContext('2d', { willReadFrequently: true }); x.imageSmoothingQuality = 'high'; x.drawImage(src, 0, 0, c.width, c.height);
+    const id = x.getImageData(0, 0, c.width, c.height); const d = id.data; const hist = new Uint32Array(256);
+    for (let i = 0; i < d.length; i += 4) { const g = (d[i] * 299 + d[i + 1] * 587 + d[i + 2] * 114) / 1000 | 0; d[i] = g; hist[g]++; }
+    const n = d.length / 4; let acc = 0; let lo = 0; let hi = 255; let sum = 0;
+    for (let i = 0; i < 256; i++) { sum += i * hist[i]; }
+    for (let i = 0; i < 256; i++) { acc += hist[i]; if (acc > n * 0.02) { lo = i; break; } }
+    acc = 0; for (let i = 255; i >= 0; i--) { acc += hist[i]; if (acc > n * 0.02) { hi = i; break; } }
+    const mean = sum / n; const invert = mean < 100;
+    const range = Math.max(1, hi - lo);
+    for (let i = 0; i < d.length; i += 4) {
+      let v = (d[i] - lo) * 255 / range; v = v < 0 ? 0 : v > 255 ? 255 : v; if (invert) v = 255 - v;
+      d[i] = d[i + 1] = d[i + 2] = v;
+    }
+    x.putImageData(id, 0, 0); return c;
+  }
+
+  async function ocrCanvas(canvas, label, base, span) {
+    const setP = (p, t) => { $('.fill', $('#ocrProgress')).style.width = Math.round((base + p * span) * 100) + '%'; $('.ptext', $('#ocrProgress')).textContent = t; };
+    progressCb = (m) => {
+      if (m.status === 'recognizing text') setP(m.progress, label + ': Text wird erkannt … ' + Math.round(m.progress * 100) + ' %');
+      else setP(0, 'OCR wird geladen (' + m.status + ') …');
+    };
+    const w = await getWorker();
+    const pre = preprocess(canvas);
+    const { data } = await w.recognize(pre, {}, { text: true, blocks: true });
+    const lines = [];
+    (data.blocks || []).forEach((b) => (b.paragraphs || []).forEach((p) => (p.lines || []).forEach((l) => {
+      const t = (l.text || '').replace(/\s+/g, ' ').trim();
+      if (!t) return;
+      if (l.confidence < 35 && t.replace(/[^A-Za-z0-9]/g, '').length < 4) return;
+      lines.push({ text: t, height: l.rowAttributes && l.rowAttributes.rowHeight ? l.rowAttributes.rowHeight : (l.bbox.y1 - l.bbox.y0), conf: l.confidence, y: l.bbox.y0, x: l.bbox.x0 });
+    })));
+    if (!lines.length && data.text) data.text.split('\n').forEach((t) => { if (t.trim()) lines.push({ text: t.trim(), height: 0, conf: data.confidence }); });
+    // Lesereihenfolge: oben nach unten, bei gleicher Höhe links nach rechts
+    lines.sort((a, b) => (Math.abs(a.y - b.y) < Math.min(a.height, b.height) * 0.5 ? a.x - b.x : a.y - b.y));
+    return { lines, text: data.text || '' };
+  }
+
+  $('#btnOcr').addEventListener('click', async () => {
+    const btn = $('#btnOcr'); btn.disabled = true; $('#ocrProgress').classList.remove('hidden');
+    try {
+      const doBack = state.sides.back && $('#ocrOnBack').checked;
+      const sides = [state.sides.front ? 'front' : null, doBack ? 'back' : null].filter(Boolean);
+      let allLines = []; let text = '';
+      for (let i = 0; i < sides.length; i++) {
+        const r = await ocrCanvas(state.sides[sides[i]].cur, sides[i] === 'front' ? 'Vorderseite' : 'Rückseite', i / sides.length, 1 / sides.length);
+        allLines = allLines.concat(r.lines); text += (text ? '\n---\n' : '') + r.text;
+      }
+      const parsed = P.parse(allLines);
+      const c = Object.assign(F.emptyContact(), parsed.fields);
+      c.id = DB.uid(); c.ocrText = text; c.event = localStorage.getItem('vk.lastEvent') || '';
+      const pending = [];
+      for (const s of ['front', 'back']) {
+        const st = state.sides[s]; if (!st) continue;
+        const blob = await canvasToBlob(scaleCanvas(st.cur, 1800), 'image/jpeg', 0.85);
+        pending.push({ kind: s, name: (s === 'front' ? 'Vorderseite' : 'Rückseite') + '.jpg', type: 'image/jpeg', blob, size: blob.size });
+        if (s === 'front' || !c.thumb) c.thumb = await thumbFrom(st.cur);
+      }
+      startEdit(c, { isNew: true, pending, ocrLines: parsed.lines, fromScan: true });
+      if (!allLines.length) toast('Es wurde kein Text erkannt. Bitte Foto prüfen oder Felder manuell ausfüllen.', 5000);
+    } catch (e) {
+      console.error(e); toast('Texterkennung fehlgeschlagen: ' + (e && e.message ? e.message : e), 6000);
+    } finally {
+      btn.disabled = false; $('#ocrProgress').classList.add('hidden');
+    }
+  });
+
+  $('#btnScan').addEventListener('click', () => { resetScan(); show('scan'); getWorker().catch(() => {}); });
+  $('#btnNew').addEventListener('click', () => {
+    const c = F.emptyContact(); c.id = DB.uid(); c.event = localStorage.getItem('vk.lastEvent') || '';
+    startEdit(c, { isNew: true, pending: [], ocrLines: null });
+  });
+
+  /* ---------------- Bearbeiten ---------------- */
+  const LINE_OPTIONS = [['', '— nicht verwenden —'], ['fullname', 'Name (Vor- + Nachname)'], ['prefix', 'Titel/Anrede'], ['firstName', 'Vorname'],
+    ['lastName', 'Nachname'], ['company', 'Firma'], ['department', 'Abteilung'], ['title', 'Position'], ['phoneWork', 'Telefon'],
+    ['phoneMobile', 'Mobil'], ['fax', 'Fax'], ['phoneOther', 'Telefon 2'], ['email', 'E-Mail'], ['website', 'Website'], ['street', 'Straße'],
+    ['zipcity', 'PLZ + Ort'], ['zip', 'PLZ'], ['city', 'Ort'], ['country', 'Land'], ['event', 'Kennengelernt bei'], ['notes', 'Notizen']];
+  const PARSER_TO_OPT = { name: 'fullname', address: 'street', multi: '__multi' };
+
+  async function openContact(id) {
+    const c = await DB.getContact(id); if (!c) return;
+    const existing = await DB.attachmentsFor(id);
+    startEdit(Object.assign(F.emptyContact(), c), { isNew: false, existing, pending: [], ocrLines: c.ocrLines || null });
+  }
+
+  function startEdit(c, o) {
+    state.edit = { contact: c, isNew: o.isNew, existing: o.existing || [], pending: o.pending || [], removed: [], dirty: o.isNew && !!o.pending.length, ocrLines: o.ocrLines, fromScan: !!o.fromScan };
+    const form = $('#contactForm');
+    F.FIELDS.forEach((k) => { if (form.elements[k]) form.elements[k].value = c[k] || ''; });
+    $('#btnDelete').classList.toggle('hidden', o.isNew);
+    $('#metaInfo').textContent = o.isNew ? 'Neuer Kontakt – noch nicht gespeichert.' : 'Erfasst: ' + new Date(c.createdAt).toLocaleString('de-DE') + (c.updatedAt ? ' · geändert: ' + new Date(c.updatedAt).toLocaleString('de-DE') : '');
+    const events = Array.from(new Set(state.contacts.map((x) => x.event).filter(Boolean)));
+    $('#eventList').innerHTML = events.map((e) => '<option value="' + esc(e) + '">').join('');
+    renderOcrLines(); renderAttachments(); checkDup();
+    show('edit');
+    $('#viewTitle').textContent = o.isNew ? 'Neuer Kontakt' : F.displayName(c);
+  }
+
+  function renderOcrLines() {
+    const lines = state.edit.ocrLines; const box = $('#ocrBox');
+    box.classList.toggle('hidden', !lines || !lines.length);
+    if (!lines) return;
+    const ul = $('#ocrLines'); ul.innerHTML = '';
+    lines.forEach((l, i) => {
+      const li = document.createElement('li');
+      const cur = l.field ? (PARSER_TO_OPT[l.field] || l.field) : '';
+      li.classList.toggle('assigned', !!cur);
+      let opts = LINE_OPTIONS.map(([v, t]) => '<option value="' + v + '"' + (v === cur ? ' selected' : '') + '>' + t + '</option>').join('');
+      if (cur === '__multi') opts = '<option value="__multi" selected>mehrere Felder</option>' + opts;
+      li.innerHTML = '<span class="t">' + esc(l.text) + '</span><select data-i="' + i + '" aria-label="Feld zuordnen">' + opts + '</select>';
+      ul.appendChild(li);
+    });
+  }
+  $('#ocrLines').addEventListener('change', (e) => {
+    const sel = e.target.closest('select'); if (!sel) return;
+    const i = +sel.dataset.i; const line = state.edit.ocrLines[i]; const field = sel.value;
+    line.field = field || null;
+    sel.closest('li').classList.toggle('assigned', !!field);
+    if (!field || field === '__multi') return;
+    const form = $('#contactForm'); const cur = {};
+    F.FIELDS.forEach((k) => { cur[k] = form.elements[k].value; });
+    P.applyLine(cur, field, line.text);
+    F.FIELDS.forEach((k) => { if (form.elements[k].value !== cur[k]) { form.elements[k].value = cur[k]; flash(form.elements[k]); } });
+    state.edit.dirty = true; checkDup();
+  });
+  function flash(el) { el.style.transition = 'background .6s'; el.style.background = '#fff2b3'; setTimeout(() => { el.style.background = ''; }, 700); }
+
+  function allAtts() { return state.edit.existing.filter((a) => !state.edit.removed.includes(a.id)).concat(state.edit.pending); }
+  function attBlob(a) { return a.blob || DB.blobOf(a); }
+  const urlCache = new Map();
+  function attUrl(a) {
+    const key = a.id || a; if (urlCache.has(key)) return urlCache.get(key);
+    const u = URL.createObjectURL(attBlob(a)); urlCache.set(key, u); return u;
+  }
+  function renderAttachments() {
+    const atts = allAtts();
+    const imgs = atts.filter((a) => a.kind === 'front' || a.kind === 'back' || a.kind === 'photo');
+    $('#cardImages').innerHTML = '';
+    imgs.forEach((a) => {
+      const fig = document.createElement('figure');
+      fig.innerHTML = '<img alt="" src="' + attUrl(a) + '"><figcaption>' + esc(a.kind === 'front' ? 'Vorderseite' : a.kind === 'back' ? 'Rückseite' : 'Kontaktbild') + '</figcaption>';
+      $('img', fig).addEventListener('click', () => { $('#viewerImg').src = attUrl(a); $('#viewer').classList.remove('hidden'); });
+      $('#cardImages').appendChild(fig);
+    });
+    const ul = $('#attList'); ul.innerHTML = '';
+    if (!atts.length) ul.innerHTML = '<li class="muted">Keine Anhänge</li>';
+    atts.forEach((a, i) => {
+      const li = document.createElement('li');
+      const isImg = /^image\//.test(a.type || '');
+      li.innerHTML = (isImg ? '<img alt="" src="' + attUrl(a) + '">' : '<span>📄</span>') +
+        '<span class="an">' + esc(a.name) + ' <span class="muted small">' + fmtSize(a.size || 0) + '</span></span>' +
+        '<button type="button" class="btn small" data-a="open" data-i="' + i + '">Öffnen</button>' +
+        '<button type="button" class="btn small danger" data-a="del" data-i="' + i + '">✕</button>';
+      ul.appendChild(li);
+    });
+  }
+  $('#attList').addEventListener('click', async (e) => {
+    const b = e.target.closest('button'); if (!b) return;
+    const a = allAtts()[+b.dataset.i]; if (!a) return;
+    if (b.dataset.a === 'open') {
+      if (/^image\//.test(a.type)) { $('#viewerImg').src = attUrl(a); $('#viewer').classList.remove('hidden'); }
+      else deliver(attBlob(a), a.name, 'share');
+    } else if (confirm('Anhang „' + a.name + '“ entfernen?')) {
+      if (a.id) state.edit.removed.push(a.id); else state.edit.pending.splice(state.edit.pending.indexOf(a), 1);
+      state.edit.dirty = true; renderAttachments();
+    }
+  });
+  async function addFiles(files) {
+    for (const f of files) {
+      let blob = f; let name = f.name || 'Datei'; let type = f.type || 'application/octet-stream';
+      // Fotos von der Kamera verkleinern, um Speicher zu sparen
+      if (/^image\/(jpeg|png|heic|heif)/.test(type) && f.size > 2.5e6) {
+        try { const img = await loadImage(f); blob = await canvasToBlob(imgToCanvas(img, 2400), 'image/jpeg', 0.85); type = 'image/jpeg'; name = name.replace(/\.\w+$/, '') + '.jpg'; } catch (e) { /* Original behalten */ }
+      }
+      state.edit.pending.push({ kind: 'file', name, type, blob, size: blob.size });
+    }
+    state.edit.dirty = true; renderAttachments();
+  }
+  $('#attAdd').addEventListener('change', (e) => { addFiles(Array.from(e.target.files)); e.target.value = ''; });
+  $('#attCam').addEventListener('change', (e) => { const f = e.target.files[0]; if (f) addFiles([new File([f], 'Foto_' + today() + '.jpg', { type: f.type || 'image/jpeg' })]); e.target.value = ''; });
+
+  $('#contactForm').addEventListener('input', () => { state.edit.dirty = true; checkDup(); });
+  function checkDup() {
+    const form = $('#contactForm'); const em = form.elements.email.value.trim().toLowerCase();
+    const fn = (form.elements.firstName.value + ' ' + form.elements.lastName.value).trim().toLowerCase();
+    const d = state.contacts.find((c) => c.id !== state.edit.contact.id && ((em && (c.email || '').toLowerCase() === em) || (fn.length > 3 && ((c.firstName || '') + ' ' + (c.lastName || '')).trim().toLowerCase() === fn)));
+    const w = $('#dupWarn');
+    if (d) { w.textContent = 'Möglicher Duplikat: „' + F.displayName(d) + '“' + (d.company ? ' (' + d.company + ')' : '') + ' ist bereits gespeichert.'; w.classList.remove('hidden'); }
+    else w.classList.add('hidden');
+  }
+
+  $('#contactForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const form = e.target; const c = state.edit.contact;
+    F.FIELDS.forEach((k) => { c[k] = form.elements[k].value.trim(); });
+    if (!F.FIELDS.some((k) => c[k]) && !allAtts().length) { toast('Bitte mindestens ein Feld ausfüllen.'); return; }
+    c.ocrLines = state.edit.ocrLines || c.ocrLines || null;
+    busy(true, 'Speichern …');
+    try {
+      for (const id of state.edit.removed) await DB.deleteAttachment(id);
+      for (const a of state.edit.pending) { a.contactId = c.id; await DB.saveAttachment(a); }
+      const remaining = await DB.attachmentsFor(c.id);
+      const front = remaining.find((a) => a.kind === 'front') || remaining.find((a) => a.kind === 'photo') || remaining.find((a) => a.kind === 'back');
+      if (front && !c.thumb) { try { c.thumb = await thumbFrom(await loadImage(DB.blobOf(front))); } catch (err) { /* ok */ } }
+      if (!front) c.thumb = '';
+      await DB.saveContact(c);
+      if (c.event) localStorage.setItem('vk.lastEvent', c.event);
+      requestPersist();
+      await loadContacts();
+      state.edit = null; toast('Gespeichert: ' + F.displayName(c)); show('list');
+    } catch (err) { console.error(err); toast('Speichern fehlgeschlagen: ' + err.message, 6000); }
+    busy(false);
+  });
+
+  $('#btnDelete').addEventListener('click', async () => {
+    const c = state.edit.contact;
+    if (!confirm('Kontakt „' + F.displayName(c) + '“ inklusive Fotos und Anhängen endgültig löschen?')) return;
+    await DB.deleteContact(c.id); state.selected.delete(c.id); await loadContacts(); state.edit = null; toast('Kontakt gelöscht.'); show('list');
+  });
+
+  $('#btnShareVcf').addEventListener('click', async () => {
+    const form = $('#contactForm'); const c = Object.assign({}, state.edit.contact);
+    F.FIELDS.forEach((k) => { c[k] = form.elements[k].value.trim(); });
+    const photo = await photoB64For(allAtts());
+    deliver(new Blob([F.toVCard(c, { photoBase64: photo })], { type: 'text/vcard' }), F.safeName(F.displayName(c)) + '.vcf', 'share');
+  });
+
+  $('#viewerClose').addEventListener('click', () => $('#viewer').classList.add('hidden'));
+
+  async function photoB64For(atts) {
+    const a = atts.find((x) => x.kind === 'photo') || atts.find((x) => x.kind === 'front');
+    if (!a) return null;
+    try {
+      const img = await loadImage(attBlob(a)); const blob = await canvasToBlob(imgToCanvas(img, 480), 'image/jpeg', 0.75);
+      return F.b64FromBuffer(await blob.arrayBuffer());
+    } catch (e) { return null; }
+  }
+
+  /* ---------------- Export ---------------- */
+  function openExport(ids) {
+    state.exportIds = ids;
+    $('#exportTitle').textContent = ids ? ids.length + ' Kontakt(e) exportieren' : 'Alle ' + state.contacts.length + ' Kontakte exportieren';
+    $('#exportDlg').classList.remove('hidden');
+  }
+  $('#btnExportClose').addEventListener('click', () => $('#exportDlg').classList.add('hidden'));
+  $('#btnDoShare').addEventListener('click', () => doExport('share'));
+  $('#btnDoDownload').addEventListener('click', () => doExport('download'));
+
+  async function buildExport() {
+    const fmt = $('input[name=fmt]:checked', $('#exportDlg')).value;
+    const ids = state.exportIds;
+    const list = sorted(state.contacts.filter((c) => !ids || ids.includes(c.id)).slice());
+    if (!list.length) throw new Error('Keine Kontakte zum Exportieren.');
+    const stamp = today(); const base = 'visitenkarten_' + stamp;
+    if (fmt === 'vcf') {
+      const withPhoto = $('#vcfPhoto').checked; let out = '';
+      for (const c of list) out += F.toVCard(c, { photoBase64: withPhoto ? await photoB64For(await DB.attachmentsFor(c.id)) : null });
+      return { blob: new Blob([out], { type: 'text/vcard' }), name: (list.length === 1 ? F.safeName(F.displayName(list[0])) : base) + '.vcf' };
+    }
+    if (fmt === 'csv') return { blob: new Blob([F.toCSV(list)], { type: 'text/csv' }), name: base + '.csv' };
+    if (fmt === 'csv-outlook') return { blob: new Blob([F.toCSV(list, 'outlook')], { type: 'text/csv' }), name: base + '_outlook.csv' };
+    if (fmt === 'zip') {
+      const files = [
+        { name: 'kontakte.vcf', data: list.map((c) => F.toVCard(c)).join('') },
+        { name: 'kontakte.csv', data: F.toCSV(list) },
+        { name: 'kontakte_outlook.csv', data: F.toCSV(list, 'outlook') }
+      ];
+      const usedDirs = new Set();
+      for (const c of list) {
+        const atts = await DB.attachmentsFor(c.id); if (!atts.length) continue;
+        let dir = F.safeName(F.displayName(c) + (c.company ? ' - ' + c.company : '')); let n = 2;
+        while (usedDirs.has(dir)) dir = F.safeName(F.displayName(c)) + ' (' + n++ + ')';
+        usedDirs.add(dir); const usedNames = new Set();
+        atts.forEach((a) => {
+          let nm = F.safeName(a.name); let k = 2;
+          while (usedNames.has(nm)) nm = nm.replace(/(\.\w+)?$/, ' (' + k++ + ')$1');
+          usedNames.add(nm); files.push({ name: 'anhaenge/' + dir + '/' + nm, data: new Uint8Array(a.data) });
+        });
+      }
+      return { blob: F.makeZip(files), name: base + '.zip' };
+    }
+    // JSON-Sicherung
+    const atts = [];
+    for (const c of list) (await DB.attachmentsFor(c.id)).forEach((a) => atts.push(Object.assign({}, a, { data: undefined, dataB64: F.b64FromBuffer(a.data) })));
+    const json = JSON.stringify({ app: 'visitenkarten-scanner', version: 1, exportedAt: new Date().toISOString(), contacts: list, attachments: atts });
+    return { blob: new Blob([json], { type: 'application/json' }), name: 'sicherung_' + base + '.json' };
+  }
+
+  async function doExport(mode) {
+    busy(true, 'Export wird erstellt …');
+    try {
+      const { blob, name } = await buildExport();
+      busy(false);
+      await deliver(blob, name, mode);
+      $('#exportDlg').classList.add('hidden');
+    } catch (e) { busy(false); toast(e.message, 5000); }
+  }
+
+  async function deliver(blob, name, mode) {
+    name = name.replace(/ä/g, 'ae').replace(/ö/g, 'oe').replace(/ü/g, 'ue').replace(/Ä/g, 'Ae').replace(/Ö/g, 'Oe').replace(/Ü/g, 'Ue').replace(/ß/g, 'ss')
+      .replace(/[^A-Za-z0-9 ._()\-]/g, '_').replace(/^\.+/, '') || 'export';
+    const file = new File([blob], name, { type: blob.type });
+    if (mode === 'share' && navigator.canShare && navigator.canShare({ files: [file] })) {
+      try { await navigator.share({ files: [file], title: name }); return; }
+      catch (e) {
+        if (e.name === 'AbortError') return;
+        if (e.name === 'NotAllowedError') { // Nutzeraktivierung abgelaufen → erneut tippen lassen
+          if (confirm('Datei „' + name + '“ ist bereit. Jetzt teilen?')) { try { await navigator.share({ files: [file], title: name }); return; } catch (e2) { if (e2.name === 'AbortError') return; } }
+        }
+      }
+    }
+    const url = URL.createObjectURL(blob); const a = document.createElement('a');
+    a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    toast('Download gestartet: ' + name);
+  }
+
+  /* ---------------- Import ---------------- */
+  function isDuplicate(c, pool) {
+    const em = (c.email || '').toLowerCase();
+    const nm = ((c.firstName || '') + '|' + (c.lastName || '') + '|' + (c.company || '')).toLowerCase();
+    return pool.some((x) => (em && (x.email || '').toLowerCase() === em) || (nm !== '||' && ((x.firstName || '') + '|' + (x.lastName || '') + '|' + (x.company || '')).toLowerCase() === nm));
+  }
+  $('#importFile').addEventListener('change', async (e) => {
+    const files = Array.from(e.target.files); e.target.value = ''; closeMenu();
+    if (!files.length) return;
+    busy(true, 'Import läuft …');
+    let added = 0; let dup = 0; const notes = [];
+    try {
+      const pool = state.contacts.slice();
+      for (const file of files) {
+        const text = await F.readText(file);
+        let items = [];
+        if (/BEGIN:VCARD/i.test(text)) items = F.parseVCards(text);
+        else {
+          const r = F.parseCSV(text); items = r.contacts.map((contact) => ({ contact, photo: null }));
+          const cols = Object.keys(r.mapping).filter((k) => F.LABELS[k]).map((k) => F.LABELS[k]);
+          notes.push(file.name + ': erkannte Spalten – ' + (cols.join(', ') || 'keine'));
+        }
+        for (const { contact, photo } of items) {
+          if (isDuplicate(contact, pool)) { dup++; continue; }
+          contact.id = DB.uid(); contact.source = 'Import: ' + file.name;
+          if (photo) {
+            try {
+              const blob = new Blob([F.bufferFromB64(photo.base64)], { type: photo.type || 'image/jpeg' });
+              await DB.saveAttachment({ contactId: contact.id, kind: 'photo', name: 'Kontaktbild.jpg', type: blob.type, blob });
+              contact.thumb = await thumbFrom(await loadImage(blob));
+            } catch (err) { /* Bild ignorieren */ }
+          }
+          await DB.saveContact(contact); pool.push(contact); added++;
+        }
+      }
+      await loadContacts(); renderList(); requestPersist();
+      toast(added + ' Kontakt(e) importiert' + (dup ? ', ' + dup + ' Duplikat(e) übersprungen' : '') + '.' + (notes.length ? '\n' + notes.join('\n') : ''), 7000);
+    } catch (err) { console.error(err); toast('Import fehlgeschlagen: ' + err.message, 6000); }
+    busy(false);
+  });
+
+  $('#restoreFile').addEventListener('change', async (e) => {
+    const file = e.target.files[0]; e.target.value = ''; closeMenu(); if (!file) return;
+    busy(true, 'Sicherung wird eingelesen …');
+    try {
+      const data = JSON.parse(await F.readText(file));
+      if (data.app !== 'visitenkarten-scanner' || !Array.isArray(data.contacts)) throw new Error('Keine gültige Sicherungsdatei dieser App.');
+      for (const c of data.contacts) await DB.saveContact(c);
+      for (const a of data.attachments || []) { const att = Object.assign({}, a, { data: F.bufferFromB64(a.dataB64) }); delete att.dataB64; await DB.saveAttachment(att); }
+      await loadContacts(); renderList(); requestPersist();
+      toast(data.contacts.length + ' Kontakt(e) wiederhergestellt.');
+    } catch (err) { toast('Wiederherstellung fehlgeschlagen: ' + err.message, 6000); }
+    busy(false);
+  });
+
+  /* ---------------- Menü ---------------- */
+  function closeMenu() { $('#menu').classList.add('hidden'); }
+  $('#btnMenu').addEventListener('click', () => $('#menu').classList.remove('hidden'));
+  $('#menu').addEventListener('click', async (e) => {
+    if (e.target === $('#menu')) { closeMenu(); return; }
+    const act = e.target.dataset && e.target.dataset.act; if (!act) return;
+    closeMenu();
+    if (act === 'export-all') openExport(null);
+    if (act === 'privacy') show('privacy');
+    if (act === 'wipe') {
+      if (!confirm('Wirklich ALLE ' + state.contacts.length + ' Kontakte inklusive Fotos und Anhänge unwiderruflich löschen?')) return;
+      if (prompt('Zur Bestätigung bitte LÖSCHEN eingeben:') !== 'LÖSCHEN') { toast('Abgebrochen.'); return; }
+      await DB.clearAll(); localStorage.removeItem('vk.lastEvent'); state.selected.clear(); await loadContacts(); toast('Alle Daten wurden gelöscht.'); show('list');
+    }
+  });
+  $('#exportDlg').addEventListener('click', (e) => { if (e.target === $('#exportDlg')) $('#exportDlg').classList.add('hidden'); });
+
+  async function requestPersist() { try { if (navigator.storage && navigator.storage.persist) await navigator.storage.persist(); } catch (e) { /* ok */ } }
+  async function showStorageInfo() {
+    let t = state.contacts.length + ' Kontakte gespeichert.';
+    try {
+      if (navigator.storage && navigator.storage.estimate) { const est = await navigator.storage.estimate(); t += ' Belegter Speicher: ' + fmtSize(est.usage || 0) + '.'; }
+      if (navigator.storage && navigator.storage.persisted) t += (await navigator.storage.persisted()) ? ' Speicher ist als dauerhaft markiert.' : ' Speicher ist nicht als dauerhaft markiert – App am besten zum Home-Bildschirm hinzufügen.';
+    } catch (e) { /* ok */ }
+    $('#storageInfo').textContent = t;
+  }
+
+  window.addEventListener('beforeunload', (e) => { if (state.edit && state.edit.dirty) { e.preventDefault(); e.returnValue = ''; } });
+
+  /* ---------------- Start ---------------- */
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+    navigator.serviceWorker.register('sw.js').catch((e) => console.warn('Service Worker:', e));
+  }
+  loadContacts().then(() => show('list')).catch((e) => toast('Datenbank nicht verfügbar: ' + e.message + '\n(Privater Modus?)', 8000));
+
+  // für Tests
+  window.__vk = { state, preprocess, ocrCanvas, getWorker };
+})();

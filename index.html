@@ -1,0 +1,245 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:; worker-src 'self' blob:; connect-src 'self' blob: data:; object-src 'none'; frame-src 'self' blob:; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Visitenkarten">
+  <meta name="theme-color" content="#1e4078">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="css/style.css">
+  <title>Visitenkarten-Scanner</title>
+</head>
+<body>
+  <header class="topbar">
+    <button id="btnBack" class="icon-btn hidden" aria-label="Zurück">‹ Zurück</button>
+    <h1 id="viewTitle">Visitenkarten</h1>
+    <div class="topbar-actions" id="topActions">
+      <button id="btnMenu" class="icon-btn" aria-label="Menü">⋯</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- Liste -->
+    <section id="viewList" class="view">
+      <div class="list-toolbar">
+        <button id="btnScan" class="btn primary big">📷 Karte scannen</button>
+        <button id="btnNew" class="btn">＋ Manuell</button>
+      </div>
+      <div class="search-row">
+        <input id="search" type="search" placeholder="Suchen (Name, Firma, Ort, E-Mail …)" autocomplete="off">
+        <select id="sort" aria-label="Sortierung">
+          <option value="new">Neueste zuerst</option>
+          <option value="last">Nachname A–Z</option>
+          <option value="company">Firma A–Z</option>
+        </select>
+      </div>
+      <div class="select-row">
+        <label class="chk"><input type="checkbox" id="selAll"> Alle auswählen</label>
+        <span id="selInfo" class="muted"></span>
+        <button id="btnExportSel" class="btn small" disabled>Auswahl exportieren</button>
+      </div>
+      <ul id="contactList" class="contact-list"></ul>
+      <p id="emptyHint" class="empty hidden">Noch keine Kontakte. Tippe auf „Karte scannen“, um zu starten.</p>
+    </section>
+
+    <!-- Scan -->
+    <section id="viewScan" class="view hidden">
+      <p class="muted">Karte möglichst formatfüllend und gerade fotografieren, auf dunklem Untergrund und ohne Spiegelungen.</p>
+      <div class="sides">
+        <div class="side" data-side="front">
+          <h3>Vorderseite</h3>
+          <div class="side-empty">
+            <label class="btn primary">📷 Foto aufnehmen<input type="file" accept="image/*" capture="environment" class="file-cam" hidden></label>
+            <label class="btn">🖼 Aus Fotos/Dateien<input type="file" accept="image/*" class="file-pick" hidden></label>
+          </div>
+          <div class="side-edit hidden">
+            <div class="canvas-wrap"><canvas class="edit-canvas"></canvas></div>
+            <div class="edit-tools">
+              <button class="btn small rot-l" title="Links drehen">↺</button>
+              <button class="btn small rot-r" title="Rechts drehen">↻</button>
+              <button class="btn small crop-toggle">✂︎ Zuschneiden</button>
+              <button class="btn small crop-apply hidden">✓ Übernehmen</button>
+              <button class="btn small reset">Zurücksetzen</button>
+              <button class="btn small danger remove">Entfernen</button>
+            </div>
+            <p class="crop-hint muted hidden">Mit dem Finger einen Rahmen um die Karte ziehen, dann „Übernehmen“.</p>
+          </div>
+        </div>
+        <div class="side" data-side="back">
+          <h3>Rückseite <span class="muted">(optional)</span></h3>
+          <div class="side-empty">
+            <label class="btn">📷 Foto aufnehmen<input type="file" accept="image/*" capture="environment" class="file-cam" hidden></label>
+            <label class="btn">🖼 Aus Fotos/Dateien<input type="file" accept="image/*" class="file-pick" hidden></label>
+          </div>
+          <div class="side-edit hidden">
+            <div class="canvas-wrap"><canvas class="edit-canvas"></canvas></div>
+            <div class="edit-tools">
+              <button class="btn small rot-l" title="Links drehen">↺</button>
+              <button class="btn small rot-r" title="Rechts drehen">↻</button>
+              <button class="btn small crop-toggle">✂︎ Zuschneiden</button>
+              <button class="btn small crop-apply hidden">✓ Übernehmen</button>
+              <button class="btn small reset">Zurücksetzen</button>
+              <button class="btn small danger remove">Entfernen</button>
+            </div>
+            <p class="crop-hint muted hidden">Mit dem Finger einen Rahmen um die Karte ziehen, dann „Übernehmen“.</p>
+          </div>
+        </div>
+      </div>
+      <div class="scan-actions">
+        <label class="chk"><input type="checkbox" id="ocrOnBack" checked> Rückseite ebenfalls auslesen</label>
+        <button id="btnOcr" class="btn primary big" disabled>Text erkennen ›</button>
+      </div>
+      <div id="ocrProgress" class="progress hidden">
+        <div class="bar"><div class="fill"></div></div>
+        <p class="ptext">Texterkennung wird vorbereitet …</p>
+      </div>
+    </section>
+
+    <!-- Bearbeiten -->
+    <section id="viewEdit" class="view hidden">
+      <div class="edit-grid">
+        <div class="edit-left">
+          <div id="cardImages" class="card-images"></div>
+
+          <details id="ocrBox" class="box hidden" open>
+            <summary>Erkannter Text &amp; Zuordnung</summary>
+            <p class="muted small">Jede erkannte Zeile kann einem Feld zugeordnet werden. Automatisch zugeordnete Zeilen sind markiert.</p>
+            <ul id="ocrLines" class="ocr-lines"></ul>
+          </details>
+
+          <div class="box">
+            <h3>Anhänge</h3>
+            <ul id="attList" class="att-list"></ul>
+            <div class="att-actions">
+              <label class="btn small">📎 Datei hinzufügen<input type="file" id="attAdd" multiple hidden></label>
+              <label class="btn small">📷 Foto hinzufügen<input type="file" id="attCam" accept="image/*" capture="environment" hidden></label>
+            </div>
+          </div>
+        </div>
+
+        <form id="contactForm" class="box form" autocomplete="off">
+          <div class="row3">
+            <label>Titel/Anrede<input name="prefix" placeholder="Dr."></label>
+            <label>Vorname<input name="firstName"></label>
+            <label>Nachname<input name="lastName"></label>
+          </div>
+          <div class="row2">
+            <label>Firma<input name="company"></label>
+            <label>Abteilung<input name="department"></label>
+          </div>
+          <label>Position<input name="title"></label>
+          <div class="row2">
+            <label>Telefon<input name="phoneWork" type="tel"></label>
+            <label>Mobil<input name="phoneMobile" type="tel"></label>
+          </div>
+          <div class="row2">
+            <label>Fax<input name="fax" type="tel"></label>
+            <label>Telefon 2<input name="phoneOther" type="tel"></label>
+          </div>
+          <div class="row2">
+            <label>E-Mail<input name="email" type="email" inputmode="email" autocapitalize="off"></label>
+            <label>Website<input name="website" inputmode="url" autocapitalize="off"></label>
+          </div>
+          <label>Straße<input name="street"></label>
+          <div class="row3 zipcity">
+            <label>PLZ<input name="zip" inputmode="numeric"></label>
+            <label>Ort<input name="city"></label>
+            <label>Land<input name="country"></label>
+          </div>
+          <label>Kennengelernt bei (Messe, Termin …)<input name="event" list="eventList"></label>
+          <datalist id="eventList"></datalist>
+          <label>Notizen<textarea name="notes" rows="4"></textarea></label>
+          <p id="dupWarn" class="warn hidden"></p>
+          <div class="form-actions">
+            <button type="submit" class="btn primary big">Speichern</button>
+            <button type="button" id="btnShareVcf" class="btn">Als vCard teilen</button>
+            <button type="button" id="btnDelete" class="btn danger">Löschen</button>
+          </div>
+          <p id="metaInfo" class="muted small"></p>
+        </form>
+      </div>
+    </section>
+
+    <!-- Datenschutz -->
+    <section id="viewPrivacy" class="view hidden">
+      <div class="box prose">
+        <h2>Datenschutz</h2>
+        <p><strong>Alle Daten bleiben auf diesem Gerät.</strong> Fotos, erkannter Text, Kontakte und Anhänge werden ausschließlich lokal im Speicher dieser App (IndexedDB des Browsers) abgelegt.</p>
+        <ul>
+          <li>Die Texterkennung (Tesseract OCR) läuft direkt auf dem iPad. Programmcode und Sprachdaten sind Teil der App, es wird nichts aus dem Internet nachgeladen.</li>
+          <li>Es gibt keinen Server, keine Cloud, kein Benutzerkonto, kein Tracking, keine Analyse und keine Cookies. Eine Content-Security-Policy blockiert technisch alle Verbindungen zu fremden Adressen.</li>
+          <li>Daten verlassen das Gerät nur, wenn Sie selbst exportieren oder teilen (vCard, CSV, ZIP, Sicherung).</li>
+          <li>Schutz der Daten auf dem Gerät: über die iPad-Gerätesperre (Code/Face ID/Touch ID) und die Geräteverschlüsselung von iPadOS.</li>
+          <li>Löschen: Jeder Kontakt kann einzeln gelöscht werden (inkl. Fotos und Anhängen), unter „Alles löschen“ der gesamte Bestand.</li>
+          <li>Hinweis: Wird die Website-Datenspeicherung in Safari gelöscht oder die App vom Home-Bildschirm entfernt, gehen die Daten verloren. Bitte regelmäßig eine Sicherung exportieren und sicher aufbewahren.</li>
+        </ul>
+        <h3>Hinweise für Ihre eigene DSGVO-Dokumentation</h3>
+        <ul>
+          <li>Rechtsgrundlage für die Speicherung übergebener Visitenkarten ist in der Regel Art. 6 Abs. 1 lit. b oder f DSGVO (Geschäftsanbahnung, berechtigtes Interesse).</li>
+          <li>Informationspflicht (Art. 13/14 DSGVO): Den Kontakten sollte bei erster Kontaktaufnahme ein Hinweis auf Ihre Datenschutzerklärung gegeben werden.</li>
+          <li>Verarbeitung im Verzeichnis von Verarbeitungstätigkeiten aufnehmen; Löschfristen festlegen und Kontakte, die nicht mehr benötigt werden, löschen.</li>
+          <li>Exportierte Dateien (CSV/vCard/ZIP) enthalten personenbezogene Daten: nur verschlüsselt übertragen bzw. ablegen.</li>
+        </ul>
+        <p class="muted small">Dies ist keine Rechtsberatung. Verwendete Open-Source-Komponenten: Tesseract.js / Tesseract-OCR (Apache-2.0), Lizenztexte im Ordner „lizenzen“.</p>
+        <p id="storageInfo" class="muted small"></p>
+      </div>
+    </section>
+  </main>
+
+  <!-- Menü -->
+  <div id="menu" class="sheet hidden" role="dialog" aria-label="Menü">
+    <div class="sheet-body">
+      <h3>Export</h3>
+      <button class="btn block" data-act="export-all">Alle Kontakte exportieren …</button>
+      <h3>Import</h3>
+      <label class="btn block">vCard (.vcf) oder CSV importieren …<input type="file" id="importFile" accept=".vcf,.vcard,.csv,.txt,text/vcard,text/x-vcard,text/csv,text/plain" multiple hidden></label>
+      <label class="btn block">Sicherung (.json) wiederherstellen …<input type="file" id="restoreFile" accept=".json,application/json" hidden></label>
+      <h3>Sonstiges</h3>
+      <button class="btn block" data-act="privacy">Datenschutz &amp; Info</button>
+      <button class="btn block danger" data-act="wipe">Alles löschen …</button>
+      <button class="btn block" data-act="close">Schließen</button>
+    </div>
+  </div>
+
+  <!-- Export-Dialog -->
+  <div id="exportDlg" class="sheet hidden" role="dialog" aria-label="Export">
+    <div class="sheet-body">
+      <h3 id="exportTitle">Exportieren</h3>
+      <div class="radio-list">
+        <label><input type="radio" name="fmt" value="vcf" checked> <b>vCard (.vcf)</b> – für iPad/iPhone-Kontakte, Outlook, Google</label>
+        <label><input type="radio" name="fmt" value="csv"> <b>CSV (Excel, deutsch)</b> – Semikolon, UTF-8</label>
+        <label><input type="radio" name="fmt" value="csv-outlook"> <b>CSV (Outlook/Google)</b> – Komma, englische Spaltennamen</label>
+        <label><input type="radio" name="fmt" value="zip"> <b>ZIP mit Anhängen</b> – vCard + CSV + Kartenfotos + Dateien</label>
+        <label><input type="radio" name="fmt" value="json"> <b>Vollständige Sicherung (.json)</b> – zum Wiederherstellen in dieser App</label>
+      </div>
+      <label class="chk"><input type="checkbox" id="vcfPhoto"> Kartenfoto als Kontaktbild in vCard einbetten</label>
+      <div class="dlg-actions">
+        <button class="btn primary" id="btnDoShare">Teilen …</button>
+        <button class="btn" id="btnDoDownload">Herunterladen</button>
+        <button class="btn" id="btnExportClose">Abbrechen</button>
+      </div>
+      <p class="muted small">Exportdateien enthalten personenbezogene Daten – bitte nur verschlüsselt weitergeben bzw. speichern.</p>
+    </div>
+  </div>
+
+  <!-- Import-Ergebnis / Hinweise -->
+  <div id="toast" class="toast hidden" role="status"></div>
+  <div id="busy" class="busy hidden"><div class="spinner"></div><p id="busyText">Bitte warten …</p></div>
+
+  <!-- Bildansicht -->
+  <div id="viewer" class="viewer hidden"><img id="viewerImg" alt="Ansicht"><button class="btn" id="viewerClose">Schließen</button></div>
+
+  <script src="lib/tesseract.min.js"></script>
+  <script src="js/parser.js"></script>
+  <script src="js/db.js"></script>
+  <script src="js/formats.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>
